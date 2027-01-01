@@ -379,6 +379,7 @@ export interface FsEntry {
   isDir: boolean;
   size: number;
   mtime: number | null;
+  ctime?: number | null;
 }
 
 export type FsReq =

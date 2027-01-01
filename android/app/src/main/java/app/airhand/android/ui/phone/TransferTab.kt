@@ -2,6 +2,8 @@ package app.airhand.android.ui.phone
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.UploadFile
@@ -113,6 +116,7 @@ import app.airhand.android.ui.RemoteTerminalDialog
 import app.airhand.android.ui.SettingsGroupCard
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.compactPhoneLayout
+import app.airhand.android.ui.findActivity
 import app.airhand.android.ui.isPhoneLandscape
 import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.theme.Brand
@@ -191,8 +195,18 @@ fun TransferTab(
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val config = LocalConfiguration.current
-    val isWide = isTabletLayout() || isPhoneLandscape()
+    val isTablet = isTabletLayout()
+    val isWide = isTablet || isPhoneLandscape()
     val compact = compactPhoneLayout()
+    val hostActivity = remember(ctx) { ctx.findActivity() }
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+    DisposableEffect(hostActivity, isTablet) {
+        onDispose {
+            if (!isTablet && hostActivity?.isChangingConfigurations != true) {
+                hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
     val settings by app.settings.flow.collectAsState()
     val rawDevices by app.devices.flow.collectAsState()
@@ -1060,6 +1074,20 @@ fun TransferTab(
                 title = stringResource(R.string.tab_transfer),
                 maxWidth = if (isWide) 1360.dp else ContentMaxWidth,
                 actions = {
+                    if (!isTablet && hostActivity != null) {
+                        IconButton(onClick = {
+                            hostActivity.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            }
+                        }) {
+                            Icon(
+                                Icons.Outlined.ScreenRotation,
+                                stringResource(if (isLandscape) R.string.fs_rotate_portrait else R.string.fs_rotate_landscape),
+                            )
+                        }
+                    }
                     FilledTonalButton(
                         onClick = { showPairModal = true },
                         shape = CircleShape,

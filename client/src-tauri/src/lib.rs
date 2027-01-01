@@ -3789,6 +3789,7 @@ fn ios_local_fs_call(req: airhand_proto::remote::FsReq) -> airhand_proto::remote
                         is_dir: true,
                         size: 0,
                         mtime: None,
+                        ctime: None,
                     })
                     .collect();
                 return FsResp::Listing {
@@ -3814,6 +3815,13 @@ fn ios_local_fs_call(req: airhand_proto::remote::FsReq) -> airhand_proto::remote
                     is_dir,
                     size: if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) },
                     mtime: meta.as_ref().and_then(mtime_ms),
+                    ctime: meta.as_ref().and_then(|m| {
+                        m.created()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as u64)
+                            .filter(|&ms| ms > 0)
+                    }),
                 });
             }
             entries.sort_by(|a, b| {

@@ -10,6 +10,8 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +60,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +81,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +104,8 @@ import app.airhand.android.core.ScanDropClient
 import app.airhand.android.core.TransferHistory
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.FS_CHUNK
+import app.airhand.android.ui.FilePropertiesDialog
+import app.airhand.android.ui.FileSortMode
 import app.airhand.android.ui.RemoteFsEntry
 import app.airhand.android.ui.RemoteFsRoot
 import app.airhand.android.ui.ToolLinkHandle
@@ -107,7 +115,12 @@ import app.airhand.android.ui.YunshuSwitch
 import app.airhand.android.ui.acquireToolLink
 import app.airhand.android.ui.cardBorder
 import app.airhand.android.ui.fmtSize
+import app.airhand.android.ui.formatFileDateTime
+import app.airhand.android.ui.fsSortLabel
+import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.joinPath
+import app.airhand.android.ui.localizedFsRootLabel
+import app.airhand.android.ui.sortFsEntries
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -226,6 +239,8 @@ private class PaneState {
     var entries by mutableStateOf<List<RemoteFsEntry>>(emptyList())
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    var sortMode by mutableStateOf(FileSortMode.MTIME_DESC)
+    var loadGen: Int = 0
     val selected = mutableStateMapOf<String, RemoteFsEntry>()
 }
 
@@ -344,9 +359,15 @@ internal fun DualPaneFileBrowser(
         ) + sortedPeers
     }
 
-    var leftId by remember { mutableStateOf(LOCAL_ID) }
-    var rightId by remember { mutableStateOf("") }
-    var activeMobileSide by remember { mutableStateOf(0) }
+    var leftId by rememberSaveable { mutableStateOf(LOCAL_ID) }
+    var rightId by rememberSaveable { mutableStateOf("") }
+    var activeMobileSide by rememberSaveable { mutableStateOf(0) }
+    val isTablet = isTabletLayout()
+    val paneHeight = when {
+        isTablet -> 420.dp
+        isWide -> 320.dp
+        else -> 380.dp
+    }
 
     LaunchedEffect(endpoints) {
         val current = endpoints.firstOrNull { it.id == rightId }
@@ -407,12 +428,13 @@ internal fun DualPaneFileBrowser(
         throw res.exceptionOrNull() ?: error(ctx.getString(R.string.dp_room_no_fs))
     }
 
-    suspend fun loadDir(state: PaneState, bridge: FsBridge, path: String) {
+    suspend fun loadDir(state: PaneState, bridge: FsBridge, path: String, expectedGen: Int = state.loadGen) {
         state.loading = true
         state.error = null
         state.selected.clear()
         runCatching {
             val resp = bridge.call(JSONObject().put("op", "list").put("path", path))
+            if (state.loadGen != expectedGen) return
             if (resp.optString("kind") == "err") {
                 state.error = resp.optString("message", "error")
                 state.loading = false
@@ -429,7 +451,8 @@ internal fun DualPaneFileBrowser(
                                 path = o.optString("path"),
                                 isDir = o.optBoolean("isDir"),
                                 size = o.optLong("size", 0L),
-                                mtime = if (o.isNull("mtime")) null else o.optLong("mtime"),
+                                mtime = if (o.isNull("mtime")) null else o.optLong("mtime").takeIf { it > 0L },
+                                ctime = if (o.isNull("ctime")) null else o.optLong("ctime").takeIf { it > 0L },
                             ),
                         )
                     }
@@ -438,27 +461,27 @@ internal fun DualPaneFileBrowser(
                 state.loading = false
             }
         }.onFailure {
+            if (state.loadGen != expectedGen) return
             state.error = it.message ?: "failed"
             state.loading = false
         }
     }
 
     suspend fun initPane(state: PaneState, id: String, reconnect: Boolean = false) {
+        val gen = ++state.loadGen
+        // Immediately clear stale local/previous device entries before connecting
+        state.bridge = null
+        state.entries = emptyList()
+        state.roots = emptyList()
+        state.cwd = ""
+        state.selected.clear()
+        state.error = null
         if (id.isBlank()) {
-            state.bridge = null
-            state.entries = emptyList()
-            state.roots = emptyList()
-            state.cwd = ""
-            state.error = null
+            state.loading = false
             return
         }
         val ep = endpoints.firstOrNull { it.id == id }
         if (ep?.roomPeer != null && !ep.browsable) {
-            state.bridge = null
-            state.entries = emptyList()
-            state.roots = emptyList()
-            state.cwd = ""
-            state.error = null
             state.loading = false
             return
         }
@@ -466,11 +489,12 @@ internal fun DualPaneFileBrowser(
             bridges.remove(id)?.close()
         }
         state.loading = true
-        state.error = null
         runCatching {
             val b = ensureBridge(id)
+            if (state.loadGen != gen) return
             state.bridge = b
             val r = b.call(JSONObject().put("op", "roots"))
+            if (state.loadGen != gen) return
             val arr = r.optJSONArray("roots")
             val list = ArrayList<RemoteFsRoot>(arr?.length() ?: 0)
             if (arr != null) {
@@ -480,8 +504,9 @@ internal fun DualPaneFileBrowser(
                 }
             }
             state.roots = list
-            loadDir(state, b, "")
+            loadDir(state, b, "", expectedGen = gen)
         }.onFailure {
+            if (state.loadGen != gen) return
             state.error = it.message ?: "connect failed"
             state.loading = false
         }
@@ -824,7 +849,7 @@ internal fun DualPaneFileBrowser(
         if (isWide) {
             // Tablet / Landscape: True Side-by-Side Dual Panes with Swap button
             Row(
-                Modifier.fillMaxWidth().height(360.dp),
+                Modifier.fillMaxWidth().height(paneHeight),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -844,7 +869,7 @@ internal fun DualPaneFileBrowser(
                     },
                     onSendSelected = { enqueueFrom(0) },
                     canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
-                    modifier = Modifier.weight(1f).height(360.dp),
+                    modifier = Modifier.weight(1f).height(paneHeight),
                 )
                 IconButton(
                     onClick = {
@@ -872,7 +897,7 @@ internal fun DualPaneFileBrowser(
                     },
                     onSendSelected = { enqueueFrom(1) },
                     canSend = leftState.bridge != null && rightState.bridge != null && leftState.cwd.isNotBlank(),
-                    modifier = Modifier.weight(1f).height(360.dp),
+                    modifier = Modifier.weight(1f).height(paneHeight),
                 )
             }
         } else {
@@ -903,7 +928,7 @@ internal fun DualPaneFileBrowser(
                     },
                     onSendSelected = { enqueueFrom(0) },
                     canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                    modifier = Modifier.fillMaxWidth().height(paneHeight),
                 )
             } else {
                 FilePaneCard(
@@ -922,7 +947,7 @@ internal fun DualPaneFileBrowser(
                     },
                     onSendSelected = { enqueueFrom(1) },
                     canSend = leftState.bridge != null && rightState.bridge != null && leftState.cwd.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                    modifier = Modifier.fillMaxWidth().height(paneHeight),
                 )
             }
         }
@@ -1207,10 +1232,32 @@ private fun FilePaneCard(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var mkdirOpen by remember { mutableStateOf(false) }
     var mkdirName by remember { mutableStateOf("") }
+    var inspecting by remember { mutableStateOf<Pair<RemoteFsEntry, Boolean>?>(null) }
     val currentEp = endpoints.firstOrNull { it.id == selectedId }
+    val isRootView = state.cwd.isBlank()
+    val rootEntries = if (isRootView && state.roots.isNotEmpty()) {
+        state.roots.map { r ->
+            RemoteFsEntry(
+                name = localizedFsRootLabel(r.kind, r.label),
+                path = r.path,
+                isDir = true,
+                size = 0L,
+                mtime = null,
+                ctime = null,
+            ) to (r.kind == "drive")
+        }
+    } else {
+        null
+    }
+    val sortedEntries = remember(state.entries, state.sortMode) {
+        sortFsEntries(state.entries, state.sortMode)
+    }
+    val displayCount = rootEntries?.size ?: sortedEntries.size
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1388,6 +1435,32 @@ private fun FilePaneCard(
                 IconButton(onClick = { onNavigate("") }, enabled = state.bridge != null, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp))
                 }
+                Box {
+                    IconButton(
+                        onClick = { sortMenuOpen = true },
+                        enabled = state.bridge != null && !isRootView,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(Icons.Outlined.SwapVert, stringResource(R.string.fs_sort_title), Modifier.size(16.dp))
+                    }
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        FileSortMode.entries.forEach { m ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        fsSortLabel(m),
+                                        fontWeight = if (m == state.sortMode) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (m == state.sortMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                },
+                                onClick = {
+                                    state.sortMode = m
+                                    sortMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
                 }
@@ -1411,6 +1484,43 @@ private fun FilePaneCard(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
 
+            // Quick Drives & Folders Chip Bar (shows Windows C:\ D:\ E:\, macOS Volumes, Android storage!)
+            if (state.roots.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    state.roots.forEach { r ->
+                        val isDrive = r.kind == "drive"
+                        val active = state.cwd.isNotBlank() && state.cwd.equals(r.path, ignoreCase = true)
+                        FilterChip(
+                            selected = active,
+                            onClick = { onNavigate(r.path) },
+                            leadingIcon = {
+                                Icon(
+                                    if (isDrive) Icons.Outlined.Storage else Icons.Outlined.Folder,
+                                    null,
+                                    Modifier.size(13.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    localizedFsRootLabel(r.kind, r.label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                            modifier = Modifier.height(28.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            }
+
             // File list
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -1423,7 +1533,7 @@ private fun FilePaneCard(
                             )
                         }
                     }
-                    state.loading && state.entries.isEmpty() -> {
+                    state.loading && displayCount == 0 -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                         }
@@ -1443,7 +1553,7 @@ private fun FilePaneCard(
                             TextButton(onClick = onRefresh) { Text(stringResource(R.string.retry)) }
                         }
                     }
-                    state.entries.isEmpty() -> {
+                    displayCount == 0 -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
                                 stringResource(R.string.dp_empty_dir),
@@ -1452,10 +1562,65 @@ private fun FilePaneCard(
                             )
                         }
                     }
+                    rootEntries != null -> {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            items(rootEntries, key = { "${it.second}:${it.first.path}" }) { (entry, isDrive) ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onNavigate(entry.path) }
+                                        .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (isDrive) Icons.Outlined.Storage else Icons.Outlined.Folder,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            stringResource(if (isDrive) R.string.fs_type_drive else R.string.fs_type_folder),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { inspecting = entry to isDrive },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Info,
+                                            stringResource(R.string.fs_props_action),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            }
+                        }
+                    }
                     else -> {
                         LazyColumn(Modifier.fillMaxSize()) {
-                            items(state.entries, key = { it.path }) { entry ->
+                            items(sortedEntries, key = { it.path }) { entry ->
                                 val checked = state.selected.containsKey(entry.path)
+                                val detailText = buildString {
+                                    val dt = formatFileDateTime(entry.mtime)
+                                    if (dt != "—") append(dt)
+                                    val tail = if (entry.isDir) stringResource(R.string.fs_type_folder) else fmtSize(entry.size)
+                                    if (isNotEmpty()) append(" · ")
+                                    append(tail)
+                                }
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -1466,41 +1631,50 @@ private fun FilePaneCard(
                                                 else state.selected[entry.path] = entry
                                             }
                                         }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        .padding(start = 4.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (state.cwd.isNotBlank()) {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = { on ->
-                                                if (on) state.selected[entry.path] = entry
-                                                else state.selected.remove(entry.path)
-                                            },
-                                            modifier = Modifier.size(32.dp),
-                                        )
-                                    } else {
-                                        Spacer(Modifier.width(8.dp))
-                                    }
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            if (on) state.selected[entry.path] = entry
+                                            else state.selected.remove(entry.path)
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    )
                                     Icon(
                                         if (entry.isDir) Icons.Outlined.Folder else Icons.Outlined.Description,
                                         null,
                                         tint = if (entry.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(17.dp),
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        entry.name,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        if (entry.isDir) formatShortDate(entry.mtime) else fmtSize(entry.size),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(end = 6.dp),
-                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            detailText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { inspecting = entry to false },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Info,
+                                            stringResource(R.string.fs_props_action),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                             }
@@ -1519,7 +1693,7 @@ private fun FilePaneCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    "${state.entries.size}",
+                    "$displayCount",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1550,6 +1724,18 @@ private fun FilePaneCard(
                 }
             }
         }
+    }
+
+    inspecting?.let { (entry, isDrive) ->
+        FilePropertiesDialog(
+            entry = entry,
+            isDrive = isDrive,
+            onCopyPath = {
+                AirhandApp.instance.clipboard.write(entry.path)
+                Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { inspecting = null },
+        )
     }
 
     if (mkdirOpen) {

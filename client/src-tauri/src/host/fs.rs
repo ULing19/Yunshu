@@ -46,6 +46,14 @@ fn mtime_ms(meta: &fs::Metadata) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+fn ctime_ms(meta: &fs::Metadata) -> Option<u64> {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .filter(|&ms| ms > 0)
+}
+
 #[cfg(windows)]
 pub(crate) fn is_windows_system_profile(p: &Path) -> bool {
     let low = p.to_string_lossy().to_lowercase();
@@ -485,6 +493,7 @@ fn list_dir(raw_path: &str) -> FsResp {
                     is_dir: true,
                     size: 0,
                     mtime: None,
+                    ctime: None,
                 })
                 .collect();
             return FsResp::Listing {
@@ -612,12 +621,14 @@ fn read_directory_entries(target: &Path) -> std::io::Result<Vec<FsEntry>> {
             meta.as_ref().map_or(0, |m| m.len())
         };
         let mtime = meta.as_ref().and_then(mtime_ms);
+        let ctime = meta.as_ref().and_then(ctime_ms);
         entries.push(FsEntry {
             name,
             path: p.to_string_lossy().to_string(),
             is_dir,
             size,
             mtime,
+            ctime,
         });
     }
 

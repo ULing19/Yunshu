@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 
 internal const val LOCAL_FS_CHUNK = 128 * 1024
 
@@ -16,11 +18,28 @@ internal const val LOCAL_FS_CHUNK = 128 * 1024
  * and the encrypted ScanDrop room FS bridge (`\0YUNSHU_FS_V1\0`).
  */
 internal object LocalFileSystem {
+    private fun creationTimeMs(f: File): Long? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        return runCatching {
+            val attrs = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
+            val ms = attrs.creationTime().toMillis()
+            if (ms > 0L) ms else null
+        }.getOrNull()
+    }
+
     fun handle(context: Context, req: JSONObject): JSONObject = when (req.optString("op")) {
         "roots" -> {
             val primary = Environment.getExternalStorageDirectory()
             val arr = JSONArray()
             arr.put(JSONObject().put("label", "内部存储").put("path", primary.absolutePath).put("kind", "drive"))
+            runCatching {
+                File("/storage").listFiles()?.forEach { vol ->
+                    val nm = vol.name
+                    if (nm !in setOf("self", "emulated", "enc_emulated") && vol.isDirectory && vol.listFiles() != null) {
+                        arr.put(JSONObject().put("label", nm).put("path", vol.absolutePath).put("kind", "drive"))
+                    }
+                }
+            }
             listOf(
                 "Download" to "Download",
                 "DCIM" to "DCIM",
@@ -79,13 +98,15 @@ internal object LocalFileSystem {
                     )
                     val arr = JSONArray()
                     for (f in sorted.take(2000)) {
+                        val ct = creationTimeMs(f)
                         arr.put(
                             JSONObject()
                                 .put("name", f.name)
                                 .put("path", f.absolutePath)
                                 .put("isDir", f.isDirectory)
                                 .put("size", if (f.isDirectory) 0L else f.length())
-                                .put("mtime", f.lastModified()),
+                                .put("mtime", f.lastModified())
+                                .put("ctime", ct ?: JSONObject.NULL),
                         )
                     }
                     val primary = Environment.getExternalStorageDirectory().absolutePath

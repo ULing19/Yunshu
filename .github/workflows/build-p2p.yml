@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.3"
+        default: "0.12.4"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.3' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.4' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,25 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.4 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 指纹识别仪久锁屏休眠失灵修复、手机双向互传盘符/横竖屏/排序/属性与桌面「拖入快传」独立页（Windows / macOS / Linux / Android / iOS）
+
+          - **彻底修复指纹识别仪锁屏久了按指纹没反应**：
+            - 根因定位：Windows 对 `usbip-win2` 虚拟挂载的 Synaptics `06CB:00F0` 默认启用了选择性挂起（`DeviceSelectiveSuspended=1` / `DeviceIdleEnabled=1` / `WdfDirectedPowerTransitionEnable=1`），而 USB/IP v1.1.1 协议不支持服务端→客户端的远程唤醒信号，设备进入 D2 后按物理指纹无法唤醒。
+            - Android `OtgUsbBridge` 清除配置描述符的 `Remote Wakeup` 位（`bmAttributes` bit 5），并在存在活跃 OTG 共享桥时持有 `PARTIAL_WAKE_LOCK` 防止 Doze 熄屏休眠。
+            - Windows 端挂载 `usbip-win2` 虚拟设备后（严格校验父链含 `ROOT\USB\0000`，绝不触碰本机硬件），自动关闭其选择性挂起与 DFx 定向电源切换并在首次变更时重启该虚拟设备实例。
+          - **手机端双向互传显示 Windows 盘符 + 横竖屏一键切换**：
+            - 修复切换设备时未先清空旧目录导致仍残留本机 `内部存储 / Download / DCIM` 的问题；新增根目录盘符/快捷方式统一展示与顶栏横向可滚动盘符快捷栏（一键直达 `C:\` / `D:\` / `E:\` 等），同步补齐 Android `/storage` 外置存储盘扫描。
+            - 手机端「传文件」与「远端文件管理器」顶栏新增一键横竖屏切换按钮（使用 `rememberSaveable` 保持设备选择，并仅在非配置变更退出时恢复方向）。
+          - **全端文件详情、排序与「查看属性」弹窗（含创建时间 `ctime`）**：
+            - 协议 `FsEntry` 向后兼容新增可选创建时间字段 `ctime`（Windows / macOS / Linux / Android / iOS 均已接入）。
+            - 手机端「双向互传」与「远端文件管理器」均支持按最新/最早修改时间、名称 A→Z / Z→A、大小排序，列表双行展示修改时间与大小/类型，并支持点击信息按钮或菜单查看完整文件属性（名称、类型、可复制完整路径、精确字节大小、修改时间、创建时间）。
+          - **桌面 / iOS「文件快传」新增独立「拖入快传」页签**：
+            - 彻底解决原顶部快传条将文字输入框挤压遮挡文字的问题：拆分「双向互传」（全高双栏 + 传输列表）与「拖入快传」（大面积原生/HTML5 拖拽区、宽敞文字/链接发送框、剪贴板预览卡及待确认/最近记录）两个清晰页签；桌面双栏同步支持点击列头排序与「查看属性」弹窗。
           CHANGES
           fi
           if [ "$v" = 0.12.3 ]; then

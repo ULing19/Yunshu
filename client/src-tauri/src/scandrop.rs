@@ -3274,6 +3274,7 @@ mod tests {
                 is_dir: false,
                 size: 1234,
                 mtime: Some(1_700_000_000_000),
+                ctime: None,
             })
             .collect();
         let big_body = serde_json::to_value(airhand_proto::remote::FsResp::Listing {

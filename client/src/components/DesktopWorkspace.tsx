@@ -39,6 +39,7 @@ import {
   IconClipboard,
   IconCloud,
   IconDrop,
+  IconFolder,
   IconGrid,
   IconMonitor,
   IconQr,
@@ -516,7 +517,7 @@ function SharePage() {
   );
 }
 
-type DropSubView = "transfer" | "pair" | "settings";
+type DropSubView = "transfer" | "quick" | "pair" | "settings";
 
 function DropPage() {
   const t = useT();
@@ -534,8 +535,18 @@ function DropPage() {
             className={`ws-subtab ${subView === "transfer" ? "active" : ""}`}
             onClick={() => setSubView("transfer")}
           >
+            <IconFolder size={14} />
+            <span>{t("dp.tabDualPane")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === "quick"}
+            className={`ws-subtab ${subView === "quick" ? "active" : ""}`}
+            onClick={() => setSubView("quick")}
+          >
             <IconDrop size={14} />
-            <span>{t("sd.tabTransfer")}</span>
+            <span>{t("dp.tabQuickDrop")}</span>
           </button>
           <button
             type="button"

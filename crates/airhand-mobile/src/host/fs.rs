@@ -41,6 +41,14 @@ fn mtime_ms(meta: &fs::Metadata) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+fn ctime_ms(meta: &fs::Metadata) -> Option<u64> {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .filter(|&ms| ms > 0)
+}
+
 fn build_roots() -> (Vec<FsRoot>, String) {
     #[cfg(target_os = "android")]
     {
@@ -142,6 +150,7 @@ fn list_dir(raw_path: &str) -> FsResp {
                 is_dir: true,
                 size: 0,
                 mtime: None,
+                ctime: None,
             })
             .collect();
         return FsResp::Listing {
@@ -198,6 +207,7 @@ fn list_dir(raw_path: &str) -> FsResp {
             is_dir,
             size,
             mtime: meta.as_ref().and_then(mtime_ms),
+            ctime: meta.as_ref().and_then(ctime_ms),
         });
     }
     entries.sort_by(|a, b| {

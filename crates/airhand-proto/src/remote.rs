@@ -244,6 +244,10 @@ pub struct FsEntry {
     #[n(4)]
     #[serde(default)]
     pub mtime: Option<u64>,
+    /// 创建时间（Unix 毫秒，部分文件系统不支持时为 None）
+    #[n(5)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctime: Option<u64>,
 }
 
 /// 控制端 → 被控端：远端文件浏览/读写请求

@@ -1352,5 +1352,33 @@
     <string name="dp_room_no_fs">当前未连接可浏览通道，请确认对端已打开云枢</string>
     <string name="dp_room_quick_only">已在快传房间在线，可直接使用上方按钮发文件</string>
     <string name="dp_clip_empty">剪贴板为空</string>
+    <string name="fs_sort_title">排序方式</string>
+    <string name="fs_sort_mtime_desc">最新修改优先</string>
+    <string name="fs_sort_mtime_asc">最早修改优先</string>
+    <string name="fs_sort_name_asc">名称 A→Z</string>
+    <string name="fs_sort_name_desc">名称 Z→A</string>
+    <string name="fs_sort_size_desc">大小从大到小</string>
+    <string name="fs_props_action">查看属性</string>
+    <string name="fs_props_title">文件属性</string>
+    <string name="fs_props_name">名称</string>
+    <string name="fs_props_type">类型</string>
+    <string name="fs_props_path">完整路径</string>
+    <string name="fs_props_size">大小</string>
+    <string name="fs_props_mtime">修改时间</string>
+    <string name="fs_props_ctime">创建时间</string>
+    <string name="fs_props_unsupported">暂不支持</string>
+    <string name="fs_props_copy_path">复制路径</string>
+    <string name="fs_props_bytes">%1$s（%2$s 字节）</string>
+    <string name="fs_type_drive">磁盘</string>
+    <string name="fs_type_folder">文件夹</string>
+    <string name="fs_type_file">文件</string>
+    <string name="fs_rotate_landscape">切换横屏</string>
+    <string name="fs_rotate_portrait">切换竖屏</string>
+    <string name="dp_root_storage">内部存储</string>
+    <string name="dp_root_pictures">图片</string>
+    <string name="dp_root_videos">视频</string>
+    <string name="dp_root_movies">影片</string>
+    <string name="dp_root_music">音乐</string>
+    <string name="dp_root_dcim">相册</string>
 </resources>
 

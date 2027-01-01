@@ -13,6 +13,7 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.hardware.usb.UsbRequest
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedInputStream
@@ -91,6 +92,10 @@ object OtgUsbBridge {
     private val ruleHardwareKeys = ConcurrentHashMap<Int, String>()
     private val previouslyOpenedDevices = ConcurrentHashMap.newKeySet<String>()
     private val hotplugRegistered = AtomicBoolean(false)
+    @Volatile
+    private var appContext: Context? = null
+    private val wakeLockLock = Any()
+    private var wakeLock: PowerManager.WakeLock? = null
     private val _deviceEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val deviceEvents: SharedFlow<Unit> = _deviceEvents.asSharedFlow()
     private val _attachedEvents = MutableSharedFlow<UsbDevice>(extraBufferCapacity = 8)
@@ -145,10 +150,33 @@ object OtgUsbBridge {
         ruleHardwareKeys.clear()
     }
 
+    private fun updateWakeLock() {
+        val shouldHold = activeBridges.isNotEmpty() || hostBridges.isNotEmpty()
+        synchronized(wakeLockLock) {
+            if (shouldHold) {
+                val ctx = appContext ?: return
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yunshu:otg-usb").apply {
+                    setReferenceCounted(false)
+                    wakeLock = this
+                }
+                if (!wl.isHeld) {
+                    runCatching { wl.acquire() }
+                }
+            } else {
+                val wl = wakeLock
+                if (wl != null && wl.isHeld) {
+                    runCatching { wl.release() }
+                }
+            }
+        }
+    }
+
     /** 幂等注册 USB-OTG 热插拔监听：设备拔出时立即停止桥接并通知远端卸载虚拟端口 */
     fun ensureHotplugReceiver(context: Context) {
-        if (!hotplugRegistered.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
+        appContext = appCtx
+        if (!hotplugRegistered.compareAndSet(false, true)) return
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -231,11 +259,13 @@ object OtgUsbBridge {
         } else {
             ruleDetachCallbacks.remove(ruleId)
         }
+        updateWakeLock()
     }
 
     fun stopBridge(ruleId: Int) {
         ruleDetachCallbacks.remove(ruleId)
         activeBridges.remove(ruleId)?.stop()
+        updateWakeLock()
     }
 
     fun stopAll() {
@@ -243,6 +273,7 @@ object OtgUsbBridge {
         val all = activeBridges.values.toList()
         activeBridges.clear()
         all.forEach { runCatching { it.stop() } }
+        updateWakeLock()
     }
 
     fun registerHostBridge(
@@ -267,12 +298,14 @@ object OtgUsbBridge {
         hostBridges.put(key, bridge)?.stop()
         if (onDetached != null) hostDetachCallbacks[key] = onDetached
         else hostDetachCallbacks.remove(key)
+        updateWakeLock()
     }
 
     fun stopHostBridge(session: String, kind: String, id: String) {
         val key = "$session:$kind:$id"
         hostDetachCallbacks.remove(key)
         hostBridges.remove(key)?.stop()
+        updateWakeLock()
     }
 
     fun stopHostSession(session: String) {
@@ -282,6 +315,7 @@ object OtgUsbBridge {
             hostDetachCallbacks.remove(k)
             hostBridges.remove(k)?.stop()
         }
+        updateWakeLock()
     }
 
     fun stopAllHostBridges() {
@@ -289,6 +323,7 @@ object OtgUsbBridge {
         val all = hostBridges.values.toList()
         hostBridges.clear()
         all.forEach { runCatching { it.stop() } }
+        updateWakeLock()
     }
 
     /** 枚举当前通过 OTG 接入手机/平板的 USB 外设 */
@@ -376,6 +411,7 @@ object OtgUsbBridge {
     }
 
     fun startSerialBridge(context: Context, item: OtgDeviceItem, initialBaud: Int = 115200): ActiveBridge {
+        appContext = context.applicationContext
         val mgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
             ?: error("USB Host service unavailable")
         val chip = item.chip ?: SerialChip.CDC_ACM
@@ -383,6 +419,7 @@ object OtgUsbBridge {
     }
 
     fun startUsbIpServer(context: Context, item: OtgDeviceItem): ActiveBridge {
+        appContext = context.applicationContext
         val mgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
             ?: error("USB Host service unavailable")
         return OtgUsbIpServer(mgr, item.raw, item.busid, item.title).also { it.start() }
@@ -1216,6 +1253,16 @@ object OtgUsbBridge {
             close()
         }
 
+        private fun sanitizeConfigDescriptor(bytes: ByteArray): ByteArray {
+            if (bytes.size >= 8 && (bytes[1].toInt() and 0xFF) == 2 && (bytes[7].toInt() and 0x20) != 0) {
+                val copy = bytes.copyOf()
+                // Clear Remote Wakeup bit (bmAttributes bit 5): USB/IP v1.1.1 cannot relay server->client wakeup
+                copy[7] = (copy[7].toInt() and 0xDF).toByte()
+                return copy
+            }
+            return bytes
+        }
+
         private fun fallbackDescriptor(rawDesc: ByteArray?, descType: Int, descIdx: Int, maxLen: Int): ByteArray? {
             if (rawDesc == null || rawDesc.size < 18) return null
             if (descType == 1 && descIdx == 0) {
@@ -1234,7 +1281,7 @@ object OtgUsbBridge {
                             ((rawDesc[off + 3].toInt() and 0xFF) shl 8)
                         if (idx == descIdx) {
                             val end = minOf(rawDesc.size, off + minOf(totalLen, maxLen))
-                            return if (end > off) rawDesc.copyOfRange(off, end) else null
+                            return if (end > off) sanitizeConfigDescriptor(rawDesc.copyOfRange(off, end)) else null
                         }
                         idx++
                         off += totalLen.coerceAtLeast(bLen)
@@ -1571,7 +1618,13 @@ object OtgUsbBridge {
                                                 )
                                                 if (n >= 0) {
                                                     actualLen = minOf(n, bufLen)
-                                                    if (isIn && transferBuf != null) inPayload = transferBuf
+                                                    if (isIn && transferBuf != null) {
+                                                        inPayload = if (reqType == 0x80 && req == 0x06 && ((value ushr 8) and 0xFF) == 2) {
+                                                            sanitizeConfigDescriptor(transferBuf)
+                                                        } else {
+                                                            transferBuf
+                                                        }
+                                                    }
                                                 } else if (reqType == 0x80 && req == 0x06 && isIn) {
                                                     // GET_DESCRIPTOR 兜底：直接从 Android 缓存的 rawDescriptors 提取设备/配置描述符
                                                     val descType = (value ushr 8) and 0xFF

@@ -1358,5 +1358,33 @@
     <string name="dp_room_no_fs">No browsable channel available — keep Yunshu open on the peer</string>
     <string name="dp_room_quick_only">Connected in room · Tap Send File above to transfer directly</string>
     <string name="dp_clip_empty">Clipboard is empty</string>
+    <string name="fs_sort_title">Sort by</string>
+    <string name="fs_sort_mtime_desc">Newest modified</string>
+    <string name="fs_sort_mtime_asc">Oldest modified</string>
+    <string name="fs_sort_name_asc">Name A–Z</string>
+    <string name="fs_sort_name_desc">Name Z–A</string>
+    <string name="fs_sort_size_desc">Largest size</string>
+    <string name="fs_props_action">Properties</string>
+    <string name="fs_props_title">File Properties</string>
+    <string name="fs_props_name">Name</string>
+    <string name="fs_props_type">Type</string>
+    <string name="fs_props_path">Full Path</string>
+    <string name="fs_props_size">Size</string>
+    <string name="fs_props_mtime">Modified</string>
+    <string name="fs_props_ctime">Created</string>
+    <string name="fs_props_unsupported">Not supported</string>
+    <string name="fs_props_copy_path">Copy path</string>
+    <string name="fs_props_bytes">%1$s (%2$s bytes)</string>
+    <string name="fs_type_drive">Drive</string>
+    <string name="fs_type_folder">Folder</string>
+    <string name="fs_type_file">File</string>
+    <string name="fs_rotate_landscape">Switch to landscape</string>
+    <string name="fs_rotate_portrait">Switch to portrait</string>
+    <string name="dp_root_storage">Internal Storage</string>
+    <string name="dp_root_pictures">Pictures</string>
+    <string name="dp_root_videos">Videos</string>
+    <string name="dp_root_movies">Movies</string>
+    <string name="dp_root_music">Music</string>
+    <string name="dp_root_dcim">DCIM</string>
 </resources>
 

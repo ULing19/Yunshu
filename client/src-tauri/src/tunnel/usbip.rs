@@ -789,6 +789,7 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
                 if run_elevated_windows(&bin, &args) {
                     let port_num = find_attached_port_by_busid(&bin, host, tcp_port, busid);
                     info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows via elevation");
+                    disable_usbip_selective_suspend_async(bin, host.to_string(), tcp_port, busid.to_string());
                     return Ok(port_num);
                 }
             }
@@ -797,6 +798,7 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
         let port_num = extract_attached_port(&stdout)
             .or_else(|| find_attached_port_by_busid(&bin, host, tcp_port, busid));
         info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows");
+        disable_usbip_selective_suspend_async(bin, host.to_string(), tcp_port, busid.to_string());
         Ok(port_num)
     }
     #[cfg(target_os = "linux")]
@@ -897,6 +899,91 @@ fn find_attached_port_by_busid(bin: &str, host: &str, tcp_port: u16, busid: &str
         .find(|p| p.host == host && p.tcp_port == tcp_port && p.busid == busid)
         .or_else(|| ports.iter().rev().find(|p| p.busid == busid))
         .map(|p| p.port.clone())
+}
+
+/// Disable Windows USB Selective Suspend / DFx idle power-down on newly attached
+/// `usbip-win2` virtual devices ONLY (verified under `ROOT\USB\0000` parent chain).
+/// USB/IP v1.1.1 cannot relay server->client remote wakeup, so D2 suspend leaves
+/// fingerprint sensors unresponsive after long lock-screen idle.
+#[cfg(windows)]
+fn disable_usbip_selective_suspend_async(bin: String, host: String, tcp_port: u16, busid: String) {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let ports = list_attached_usb_ports(&bin);
+        let Some(entry) = ports
+            .iter()
+            .rev()
+            .find(|p| p.host == host && p.tcp_port == tcp_port && p.busid == busid)
+            .or_else(|| ports.iter().rev().find(|p| p.busid == busid))
+        else {
+            return;
+        };
+        if entry.vid == 0 {
+            return;
+        }
+        let vp_prefix = format!("USB\\VID_{:04X}&PID_{:04X}\\", entry.vid, entry.pid);
+        let ps = format!(
+            "$pfx = '{}'; \
+             $devs = Get-PnpDevice -Status OK -InstanceId ($pfx + '*') -ErrorAction SilentlyContinue; \
+             foreach ($d in $devs) {{ \
+               $cur = $d.InstanceId; \
+               $isVirtual = $false; \
+               for ($i = 0; $i -lt 5 -and $cur; $i++) {{ \
+                 if ($cur -ieq 'ROOT\\USB\\0000') {{ $isVirtual = $true; break }}; \
+                 $p = (Get-PnpDeviceProperty -InstanceId $cur -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; \
+                 if (-not $p) {{ break }}; \
+                 $cur = [string]$p; \
+               }}; \
+               if ($isVirtual) {{ Write-Output $d.InstanceId }} \
+             }}",
+            vp_prefix.replace('\'', "''")
+        );
+        let Some((true, stdout, _)) = run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", &ps]) else {
+            return;
+        };
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for raw_inst in stdout.lines() {
+            let inst = raw_inst.trim();
+            if inst.is_empty() {
+                continue;
+            }
+            let dp_path = format!(r"SYSTEM\CurrentControlSet\Enum\{inst}\Device Parameters");
+            let dp_key = match hklm.open_subkey_with_flags(&dp_path, KEY_READ | KEY_WRITE) {
+                Ok(k) => k,
+                Err(e) => {
+                    tracing::debug!(inst, err = %e, "skipping selective suspend tweak (registry not writable)");
+                    continue;
+                }
+            };
+            let prev_idle: u32 = dp_key.get_value("DeviceIdleEnabled").unwrap_or(0);
+            let mut changed = prev_idle == 1;
+            for name in [
+                "DeviceIdleEnabled",
+                "DefaultIdleState",
+                "UserSetDeviceIdleEnabled",
+                "DeviceSelectiveSuspended",
+                "EnhancedPowerManagementEnabled",
+            ] {
+                let _ = dp_key.set_value(name, &0u32);
+            }
+            if let Ok(wdf_key) = dp_key.open_subkey_with_flags("WDF", KEY_READ | KEY_WRITE) {
+                let prev_wdf: u32 = wdf_key.get_value("WdfDirectedPowerTransitionEnable").unwrap_or(0);
+                if prev_wdf == 1 {
+                    changed = true;
+                }
+                let _ = wdf_key.set_value("WdfDirectedPowerTransitionEnable", &0u32);
+            }
+            if changed {
+                let restart = run_quiet("pnputil", &["/restart-device", inst]);
+                info!(inst, ok = restart.is_some_and(|(s, _, _)| s), "disabled selective suspend on virtual USB/IP device and restarted it");
+            } else {
+                info!(inst, "verified selective suspend already disabled on virtual USB/IP device");
+            }
+        }
+    });
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
@@ -68,13 +69,17 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
@@ -310,7 +315,164 @@ internal data class RemoteFsEntry(
     val isDir: Boolean,
     val size: Long,
     val mtime: Long?,
+    val ctime: Long? = null,
 )
+
+internal enum class FileSortMode {
+    MTIME_DESC,
+    MTIME_ASC,
+    NAME_ASC,
+    NAME_DESC,
+    SIZE_DESC,
+}
+
+internal fun sortFsEntries(list: List<RemoteFsEntry>, mode: FileSortMode): List<RemoteFsEntry> {
+    if (list.size <= 1) return list
+    val cmp: Comparator<RemoteFsEntry> = when (mode) {
+        FileSortMode.MTIME_DESC -> compareByDescending<RemoteFsEntry> { it.isDir }
+            .thenByDescending { it.mtime ?: 0L }
+            .thenBy { it.name.lowercase() }
+        FileSortMode.MTIME_ASC -> compareByDescending<RemoteFsEntry> { it.isDir }
+            .thenBy { it.mtime ?: Long.MAX_VALUE }
+            .thenBy { it.name.lowercase() }
+        FileSortMode.NAME_ASC -> compareByDescending<RemoteFsEntry> { it.isDir }
+            .thenBy { it.name.lowercase() }
+        FileSortMode.NAME_DESC -> compareByDescending<RemoteFsEntry> { it.isDir }
+            .thenByDescending { it.name.lowercase() }
+        FileSortMode.SIZE_DESC -> compareByDescending<RemoteFsEntry> { it.isDir }
+            .thenByDescending { it.size }
+            .thenBy { it.name.lowercase() }
+    }
+    return list.sortedWith(cmp)
+}
+
+internal fun formatFileDateTime(ms: Long?): String {
+    if (ms == null || ms <= 0L) return "—"
+    return runCatching {
+        java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
+    }.getOrDefault("—")
+}
+
+internal fun formatFileDateTimeFull(ms: Long?): String {
+    if (ms == null || ms <= 0L) return ""
+    return runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(ms))
+    }.getOrDefault("")
+}
+
+@Composable
+internal fun fsSortLabel(mode: FileSortMode): String = stringResource(
+    when (mode) {
+        FileSortMode.MTIME_DESC -> R.string.fs_sort_mtime_desc
+        FileSortMode.MTIME_ASC -> R.string.fs_sort_mtime_asc
+        FileSortMode.NAME_ASC -> R.string.fs_sort_name_asc
+        FileSortMode.NAME_DESC -> R.string.fs_sort_name_desc
+        FileSortMode.SIZE_DESC -> R.string.fs_sort_size_desc
+    },
+)
+
+@Composable
+internal fun FilePropertiesDialog(
+    entry: RemoteFsEntry,
+    isDrive: Boolean,
+    onCopyPath: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val typeText = when {
+        isDrive -> stringResource(R.string.fs_type_drive)
+        entry.isDir -> stringResource(R.string.fs_type_folder)
+        else -> {
+            val ext = entry.name.substringAfterLast('.', "")
+            if (ext.isNotEmpty() && ext != entry.name) "${ext.uppercase()} ${stringResource(R.string.fs_type_file)}"
+            else stringResource(R.string.fs_type_file)
+        }
+    }
+    val sizeText = if (entry.isDir) {
+        "—"
+    } else {
+        val exact = java.text.NumberFormat.getIntegerInstance().format(entry.size)
+        stringResource(R.string.fs_props_bytes, fmtSize(entry.size), exact)
+    }
+    val mtimeText = formatFileDateTimeFull(entry.mtime).ifBlank { stringResource(R.string.fs_props_unsupported) }
+    val ctimeText = formatFileDateTimeFull(entry.ctime).ifBlank { stringResource(R.string.fs_props_unsupported) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    when {
+                        isDrive -> Icons.Outlined.Storage
+                        entry.isDir -> Icons.Outlined.Folder
+                        else -> Icons.Outlined.Description
+                    },
+                    null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(stringResource(R.string.fs_props_title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PropRow(stringResource(R.string.fs_props_name), entry.name)
+                PropRow(stringResource(R.string.fs_props_type), typeText)
+                PropRow(stringResource(R.string.fs_props_path), entry.path, selectable = true)
+                PropRow(stringResource(R.string.fs_props_size), sizeText)
+                PropRow(stringResource(R.string.fs_props_mtime), mtimeText)
+                PropRow(stringResource(R.string.fs_props_ctime), ctimeText)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCopyPath) {
+                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.fs_props_copy_path))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+@Composable
+private fun PropRow(label: String, value: String, selectable: Boolean = false) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (selectable) {
+            SelectionContainer {
+                Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = Mono)
+            }
+        } else {
+            Text(value, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+internal fun localizedFsRootLabel(kind: String, rawLabel: String): String = when {
+    kind == "shortcut" && rawLabel == "Desktop" -> stringResource(R.string.explorer_root_desktop)
+    kind == "shortcut" && rawLabel == "Downloads" -> stringResource(R.string.explorer_root_downloads)
+    kind == "shortcut" && rawLabel == "Documents" -> stringResource(R.string.explorer_root_documents)
+    kind == "shortcut" && rawLabel == "Pictures" -> stringResource(R.string.dp_root_pictures)
+    kind == "shortcut" && rawLabel == "Videos" -> stringResource(R.string.dp_root_videos)
+    kind == "shortcut" && rawLabel == "Movies" -> stringResource(R.string.dp_root_movies)
+    kind == "shortcut" && rawLabel == "Music" -> stringResource(R.string.dp_root_music)
+    kind == "shortcut" && rawLabel == "DCIM" -> stringResource(R.string.dp_root_dcim)
+    kind == "shortcut" && rawLabel == "Home" -> stringResource(R.string.explorer_root_home)
+    rawLabel == "内部存储" -> stringResource(R.string.dp_root_storage)
+    else -> rawLabel
+}
 
 private enum class AndroidPreviewKind { IMAGE, TEXT, PDF, MEDIA }
 
@@ -541,7 +703,24 @@ fun RemoteExplorerDialog(
     var mkdirOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<RemoteFsEntry?>(null) }
     var deleting by remember { mutableStateOf<RemoteFsEntry?>(null) }
+    var inspecting by remember { mutableStateOf<RemoteFsEntry?>(null) }
+    var sortMode by remember { mutableStateOf(FileSortMode.MTIME_DESC) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<AndroidPreviewState?>(null) }
+    val isTablet = isTabletLayout()
+    val hostActivity = remember(ctx) { ctx.findActivity() }
+    val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    val sortedEntries = remember(entries, sortMode) { sortFsEntries(entries, sortMode) }
+
+    DisposableEffect(hostActivity, isTablet) {
+        onDispose {
+            if (!isTablet && hostActivity?.isChangingConfigurations != true) {
+                hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
 
     fun loadDir(path: String) {
         val h = handle ?: return
@@ -568,7 +747,8 @@ fun RemoteExplorerDialog(
                                         path = o.optString("path"),
                                         isDir = o.optBoolean("isDir"),
                                         size = o.optLong("size"),
-                                        mtime = if (o.isNull("mtime")) null else o.optLong("mtime"),
+                                        mtime = if (o.isNull("mtime")) null else o.optLong("mtime").takeIf { it > 0L },
+                                        ctime = if (o.isNull("ctime")) null else o.optLong("ctime").takeIf { it > 0L },
                                     ),
                                 )
                             }
@@ -819,6 +999,42 @@ fun RemoteExplorerDialog(
                                 Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_title))
                             }
                         }
+                        Box {
+                            IconButton(onClick = { sortMenuOpen = true }) {
+                                Icon(Icons.Outlined.SwapVert, stringResource(R.string.fs_sort_title))
+                            }
+                            DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                                FileSortMode.entries.forEach { m ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                fsSortLabel(m),
+                                                fontWeight = if (m == sortMode) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (m == sortMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMode = m
+                                            sortMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (!isTablet && hostActivity != null) {
+                            IconButton(onClick = {
+                                hostActivity.requestedOrientation = if (isLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                }
+                            }) {
+                                Icon(
+                                    Icons.Outlined.ScreenRotation,
+                                    stringResource(if (isLandscape) R.string.fs_rotate_portrait else R.string.fs_rotate_landscape),
+                                )
+                            }
+                        }
                         IconButton(enabled = !connecting && cwd.isNotEmpty() && busyText == null, onClick = { mkdirOpen = true }) {
                             Icon(Icons.Outlined.CreateNewFolder, stringResource(R.string.explorer_mkdir))
                         }
@@ -879,13 +1095,7 @@ fun RemoteExplorerDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             roots.forEach { r ->
-                                val label = when {
-                                    r.kind == "shortcut" && r.label == "Desktop" -> stringResource(R.string.explorer_root_desktop)
-                                    r.kind == "shortcut" && r.label == "Downloads" -> stringResource(R.string.explorer_root_downloads)
-                                    r.kind == "shortcut" && r.label == "Documents" -> stringResource(R.string.explorer_root_documents)
-                                    r.kind == "shortcut" && r.label == "Home" -> stringResource(R.string.explorer_root_home)
-                                    else -> r.label
-                                }
+                                val label = localizedFsRootLabel(r.kind, r.label)
                                 FilterChip(
                                     selected = cwd.equals(r.path, ignoreCase = true),
                                     onClick = { loadDir(r.path) },
@@ -925,9 +1135,21 @@ fun RemoteExplorerDialog(
                         }
                         else -> {
                             LazyColumn(Modifier.fillMaxSize()) {
-                                items(entries, key = { it.path }) { entry ->
+                                items(sortedEntries, key = { it.path }) { entry ->
                                     var rowMenu by remember { mutableStateOf(false) }
                                     val canPreview = !entry.isDir && previewKindFor(entry.name) != null
+                                    val isDriveEntry = cwd.isBlank() && roots.any { it.path == entry.path && it.kind == "drive" }
+                                    val detailText = buildString {
+                                        val dt = formatFileDateTime(entry.mtime)
+                                        if (dt != "—") append(dt)
+                                        val tail = when {
+                                            isDriveEntry -> stringResource(R.string.fs_type_drive)
+                                            entry.isDir -> stringResource(R.string.fs_type_folder)
+                                            else -> fmtSize(entry.size)
+                                        }
+                                        if (isNotEmpty()) append(" · ")
+                                        append(tail)
+                                    }
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
@@ -940,7 +1162,11 @@ fun RemoteExplorerDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Icon(
-                                            if (entry.isDir) Icons.Outlined.Folder else Icons.Outlined.Description,
+                                            when {
+                                                isDriveEntry -> Icons.Outlined.Storage
+                                                entry.isDir -> Icons.Outlined.Folder
+                                                else -> Icons.Outlined.Description
+                                            },
                                             null,
                                             tint = if (entry.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(22.dp),
@@ -948,9 +1174,7 @@ fun RemoteExplorerDialog(
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (!entry.isDir) {
-                                                Text(fmtSize(entry.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
+                                            Text(detailText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         Box {
                                             IconButton(onClick = { rowMenu = true }) {
@@ -971,6 +1195,11 @@ fun RemoteExplorerDialog(
                                                         onClick = { rowMenu = false; downloadAndOpen(entry, openAfter = false) },
                                                     )
                                                 }
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.fs_props_action)) },
+                                                    leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                                                    onClick = { rowMenu = false; inspecting = entry },
+                                                )
                                                 DropdownMenuItem(
                                                     text = { Text(stringResource(R.string.explorer_rename)) },
                                                     leadingIcon = { Icon(Icons.Outlined.Edit, null) },
@@ -1082,6 +1311,19 @@ fun RemoteExplorerDialog(
                 }
             }
         }
+    }
+
+    inspecting?.let { entry ->
+        val isDrive = cwd.isBlank() && roots.any { it.path == entry.path && it.kind == "drive" }
+        FilePropertiesDialog(
+            entry = entry,
+            isDrive = isDrive,
+            onCopyPath = {
+                app.clipboard.write(entry.path)
+                Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { inspecting = null },
+        )
     }
 
     if (mkdirOpen) {

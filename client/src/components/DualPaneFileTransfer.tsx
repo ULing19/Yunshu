@@ -40,6 +40,7 @@ import {
   IconEye,
   IconFileText,
   IconFolder,
+  IconInfo,
   IconMonitor,
   IconPencil,
   IconPlus,
@@ -151,6 +152,17 @@ function fmtTime(ms?: number | null): string {
     return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   } catch {
     return "—";
+  }
+}
+
+function fmtTimeFull(ms?: number | null): string {
+  if (!ms || ms <= 0) return "";
+  try {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch {
+    return "";
   }
 }
 
@@ -457,6 +469,10 @@ function PaneView({
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(cwd);
   const [dragOver, setDragOver] = useState(false);
+  const [sortKey, setSortKey] = useState<"name" | "mtime" | "size">("mtime");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [propsTarget, setPropsTarget] = useState<{ entry: FsEntry; kind: string } | null>(null);
+  const [propsCopied, setPropsCopied] = useState(false);
   const [dialog, setDialog] = useState<
     | { kind: "mkdir"; value: string }
     | { kind: "rename"; entry: FsEntry; value: string }
@@ -465,6 +481,15 @@ function PaneView({
   >(null);
   const lastClickedIdx = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const toggleSort = (key: "name" | "mtime" | "size") => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir(key === "name" ? "asc" : "desc");
+    }
+  };
 
   useEffect(() => {
     setPathDraft(cwd);
@@ -491,10 +516,19 @@ function PaneView({
         .filter((item) => !q || item.entry.name.toLowerCase().includes(q));
     }
     const q = filter.trim().toLowerCase();
-    return entries
-      .filter((e) => !q || e.name.toLowerCase().includes(q))
-      .map((entry) => ({ entry, kind: entry.isDir ? "folder" : "file" }));
-  }, [isRoot, roots, entries, filter, t]);
+    const list = entries.filter((e) => !q || e.name.toLowerCase().includes(q));
+    list.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      const mul = sortDir === "asc" ? 1 : -1;
+      if (sortKey === "name") return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * mul;
+      if (sortKey === "size") return ((a.size - b.size) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())) * mul;
+      const am = a.mtime ?? 0;
+      const bm = b.mtime ?? 0;
+      if (am === bm) return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return (am - bm) * mul;
+    });
+    return list.map((entry) => ({ entry, kind: entry.isDir ? "folder" : "file" }));
+  }, [isRoot, roots, entries, filter, sortKey, sortDir, t]);
 
   const selectableEntries = rows.filter((r) => !isRoot || r.kind !== "drive").map((r) => r.entry);
   const allChecked =
@@ -750,10 +784,25 @@ function PaneView({
                     }}
                   />
                 </th>
-                <th className="dp2-col-name">{t("dp.colName")}</th>
-                <th className="dp2-col-mtime">{t("dp.colModified")}</th>
+                <th className="dp2-col-name">
+                  <button type="button" className="dp2-sort-th" onClick={() => toggleSort("name")}>
+                    <span>{t("dp.colName")}</span>
+                    {sortKey === "name" && <span className="dp2-sort-ind">{sortDir === "asc" ? "↑" : "↓"}</span>}
+                  </button>
+                </th>
+                <th className="dp2-col-mtime">
+                  <button type="button" className="dp2-sort-th" onClick={() => toggleSort("mtime")}>
+                    <span>{t("dp.colModified")}</span>
+                    {sortKey === "mtime" && <span className="dp2-sort-ind">{sortDir === "asc" ? "↑" : "↓"}</span>}
+                  </button>
+                </th>
                 <th className="dp2-col-type">{t("dp.colType")}</th>
-                <th className="dp2-col-size">{t("dp.colSize")}</th>
+                <th className="dp2-col-size">
+                  <button type="button" className="dp2-sort-th" onClick={() => toggleSort("size")}>
+                    <span>{t("dp.colSize")}</span>
+                    {sortKey === "size" && <span className="dp2-sort-ind">{sortDir === "asc" ? "↑" : "↓"}</span>}
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -812,45 +861,59 @@ function PaneView({
                             {entry.isDir ? <IconFolder size={14} /> : <IconFileText size={14} />}
                           </span>
                           <span className="ellipsis" title={entry.name}>{entry.name}</span>
-                          {!isRoot && (
-                            <span className="dp2-row-ops">
-                              {!entry.isDir && detectPreviewKind(entry.name) && (
-                                <button
-                                  type="button"
-                                  className="dp2-mini-op"
-                                  title={t("explorer.preview")}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onPreview(entry);
-                                  }}
-                                >
-                                  <IconEye size={11} />
-                                </button>
-                              )}
+                          <span className="dp2-row-ops">
+                            {!isRoot && !entry.isDir && detectPreviewKind(entry.name) && (
                               <button
                                 type="button"
                                 className="dp2-mini-op"
-                                title={t("dp.rename")}
+                                title={t("explorer.preview")}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setDialog({ kind: "rename", entry, value: entry.name });
+                                  onPreview(entry);
                                 }}
                               >
-                                <IconPencil size={11} />
+                                <IconEye size={11} />
                               </button>
-                              <button
-                                type="button"
-                                className="dp2-mini-op danger"
-                                title={t("explorer.delete")}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setDialog({ kind: "delete", entry });
-                                }}
-                              >
-                                <IconClose size={11} />
-                              </button>
-                            </span>
-                          )}
+                            )}
+                            <button
+                              type="button"
+                              className="dp2-mini-op"
+                              title={t("dp.propsAction")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPropsCopied(false);
+                                setPropsTarget({ entry, kind });
+                              }}
+                            >
+                              <IconInfo size={11} />
+                            </button>
+                            {!isRoot && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="dp2-mini-op"
+                                  title={t("dp.rename")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDialog({ kind: "rename", entry, value: entry.name });
+                                  }}
+                                >
+                                  <IconPencil size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dp2-mini-op danger"
+                                  title={t("explorer.delete")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDialog({ kind: "delete", entry });
+                                  }}
+                                >
+                                  <IconClose size={11} />
+                                </button>
+                              </>
+                            )}
+                          </span>
                         </div>
                       </td>
                       <td className="dp2-col-mtime mono">{fmtTime(entry.mtime)}</td>
@@ -923,6 +986,80 @@ function PaneView({
           </button>
         </div>
       </div>
+
+      {propsTarget && (
+        <div className="modal-backdrop" style={{ zIndex: 1300 }} onPointerDown={(e) => e.target === e.currentTarget && setPropsTarget(null)}>
+          <div className="modal confirm-modal" style={{ maxWidth: 420 }}>
+            <div className="modal-head">
+              <strong>{t("dp.propsTitle")}</strong>
+              <button type="button" className="icon-btn" onClick={() => setPropsTarget(null)}>
+                <IconClose size={14} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="dp2-props-grid">
+                <div className="dp2-props-row">
+                  <span className="dp2-props-lbl">{t("dp.propsName")}</span>
+                  <span className="dp2-props-val">{propsTarget.entry.name}</span>
+                </div>
+                <div className="dp2-props-row">
+                  <span className="dp2-props-lbl">{t("dp.propsType")}</span>
+                  <span className="dp2-props-val">
+                    {propsTarget.kind === "drive"
+                      ? t("dp.typeDrive")
+                      : propsTarget.entry.isDir
+                        ? t("dp.typeFolder")
+                        : fileExtLabel(propsTarget.entry.name, t("dp.typeFile")).toUpperCase()}
+                  </span>
+                </div>
+                <div className="dp2-props-row">
+                  <span className="dp2-props-lbl">{t("dp.propsPath")}</span>
+                  <span className="dp2-props-val mono" style={{ wordBreak: "break-all" }}>{propsTarget.entry.path}</span>
+                </div>
+                <div className="dp2-props-row">
+                  <span className="dp2-props-lbl">{t("dp.propsSize")}</span>
+                  <span className="dp2-props-val mono">
+                    {propsTarget.entry.isDir
+                      ? "—"
+                      : t("dp.propsBytes", {
+                          human: fmtBytes(propsTarget.entry.size),
+                          bytes: propsTarget.entry.size.toLocaleString(),
+                        })}
+                  </span>
+                </div>
+                <div className="dp2-props-row">
+                  <span className="dp2-props-lbl">{t("dp.propsMtime")}</span>
+                  <span className="dp2-props-val mono">{fmtTimeFull(propsTarget.entry.mtime) || t("dp.propsUnsupported")}</span>
+                </div>
+                <div className="dp2-props-row">
+                  <span className="dp2-props-lbl">{t("dp.propsCtime")}</span>
+                  <span className="dp2-props-val mono">{fmtTimeFull(propsTarget.entry.ctime) || t("dp.propsUnsupported")}</span>
+                </div>
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  const p = propsTarget.entry.path;
+                  if (IOS) {
+                    void writeIosClipboard(p);
+                  } else {
+                    void navigator.clipboard?.writeText(p).catch(() => {});
+                  }
+                  setPropsCopied(true);
+                }}
+              >
+                <IconCopy size={12} /> {propsCopied ? t("dp.propsCopied") : t("dp.propsCopyPath")}
+              </button>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => setPropsTarget(null)}>
+                {t("dp.cancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {dialog && (
         <div className="modal-backdrop" style={{ zIndex: 1300 }} onPointerDown={(e) => e.target === e.currentTarget && setDialog(null)}>
