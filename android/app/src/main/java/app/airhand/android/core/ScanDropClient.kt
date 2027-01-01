@@ -10,6 +10,7 @@ import android.widget.Toast
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
+import app.airhand.android.host.HostState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
@@ -981,7 +982,7 @@ class ScanDropClient(private val app: AirhandApp) {
 
     private fun sendCryptoHello(ws: WebSocket, to: String?, reply: Boolean) {
         val stateCode = runCatching {
-            app.airhand.android.host.HostState.flow.value.code?.takeIf { it.length == 6 }
+            HostState.flow.value.code?.takeIf { it.length == 6 }
                 ?: app.hostCodes.load()?.code?.let { "%06d".format(it) }
         }.getOrNull()
         val msg = JSONObject()
