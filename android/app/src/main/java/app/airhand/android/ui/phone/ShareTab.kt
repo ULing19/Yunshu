@@ -104,6 +104,8 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PageHeader
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.SettingsGroupCard
+import app.airhand.android.ui.isPhoneLandscape
+import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
@@ -159,6 +161,8 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         if (needed.isNotEmpty()) runtime.launch(needed.toTypedArray()) else askProjection()
     }
 
+    val isWideShare = isTabletLayout() || isPhoneLandscape()
+    val shareMaxWidth = if (isWideShare) 1280.dp else ContentMaxWidth
     Box(
         modifier
             .fillMaxSize()
@@ -167,12 +171,61 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     ) {
     Column(
         Modifier
-            .widthIn(max = ContentMaxWidth)
+            .widthIn(max = shareMaxWidth)
             .fillMaxWidth()
-            .padding(bottom = 28.dp),
+            .padding(bottom = 24.dp),
     ) {
-        PageHeader(title = stringResource(R.string.share_title))
+        PageHeader(title = stringResource(R.string.share_title), maxWidth = shareMaxWidth)
 
+        val permissionsSection: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth()) {
+                SectionTitle(stringResource(R.string.permissions))
+                SettingsGroupCard {
+                    PermissionRow(
+                        icon = Icons.Outlined.TouchApp,
+                        title = stringResource(R.string.perm_control),
+                        desc = stringResource(R.string.perm_control_desc),
+                        granted = perms.accessibility,
+                        action = stringResource(R.string.turn_on),
+                        onAction = { showA11yGuide = true },
+                    )
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        PermissionRow(
+                            icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                            title = stringResource(R.string.perm_audio),
+                            desc = stringResource(R.string.perm_audio_desc),
+                            granted = perms.audio,
+                            action = stringResource(R.string.allow),
+                            onAction = { runtime.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+                            problem = st.audioProblem.takeIf { st.running },
+                        )
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        PermissionRow(
+                            icon = Icons.Outlined.Notifications,
+                            title = stringResource(R.string.perm_notifications),
+                            desc = stringResource(R.string.perm_notifications_desc),
+                            granted = perms.notifications,
+                            action = stringResource(R.string.allow),
+                            onAction = { runtime.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
+                        )
+                    }
+                    HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    PermissionRow(
+                        icon = Icons.Outlined.BatteryAlert,
+                        title = stringResource(R.string.perm_battery),
+                        desc = stringResource(R.string.perm_battery_desc),
+                        granted = perms.battery,
+                        action = stringResource(R.string.allow),
+                        onAction = { requestIgnoreBattery(ctx) },
+                    )
+                }
+            }
+        }
+
+        val hostMainSection: @Composable () -> Unit = {
         AnimatedContent(
             targetState = st.running,
             transitionSpec = {
@@ -340,49 +393,22 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
         }
         }
+        }
 
-        SectionTitle(stringResource(R.string.permissions))
-        SettingsGroupCard {
-            PermissionRow(
-                icon = Icons.Outlined.TouchApp,
-                title = stringResource(R.string.perm_control),
-                desc = stringResource(R.string.perm_control_desc),
-                granted = perms.accessibility,
-                action = stringResource(R.string.turn_on),
-                onAction = { showA11yGuide = true },
-            )
-            if (Build.VERSION.SDK_INT >= 29) {
-                HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                PermissionRow(
-                    icon = Icons.AutoMirrored.Outlined.VolumeUp,
-                    title = stringResource(R.string.perm_audio),
-                    desc = stringResource(R.string.perm_audio_desc),
-                    granted = perms.audio,
-                    action = stringResource(R.string.allow),
-                    onAction = { runtime.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
-                    problem = st.audioProblem.takeIf { st.running },
-                )
+        if (isWideShare) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(Modifier.weight(1.08f)) { hostMainSection() }
+                Box(Modifier.weight(0.92f)) { permissionsSection() }
             }
-            if (Build.VERSION.SDK_INT >= 33) {
-                HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                PermissionRow(
-                    icon = Icons.Outlined.Notifications,
-                    title = stringResource(R.string.perm_notifications),
-                    desc = stringResource(R.string.perm_notifications_desc),
-                    granted = perms.notifications,
-                    action = stringResource(R.string.allow),
-                    onAction = { runtime.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
-                )
-            }
-            HorizontalDivider(Modifier.padding(start = 52.dp, end = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            PermissionRow(
-                icon = Icons.Outlined.BatteryAlert,
-                title = stringResource(R.string.perm_battery),
-                desc = stringResource(R.string.perm_battery_desc),
-                granted = perms.battery,
-                action = stringResource(R.string.allow),
-                onAction = { requestIgnoreBattery(ctx) },
-            )
+        } else {
+            hostMainSection()
+            permissionsSection()
         }
     }
     }

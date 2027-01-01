@@ -723,8 +723,8 @@ internal fun DualPaneFileBrowser(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -762,13 +762,6 @@ internal fun DualPaneFileBrowser(
                     }
                     Spacer(Modifier.weight(1f))
                 }
-                Text(
-                    stringResource(R.string.dp_quick_sub),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

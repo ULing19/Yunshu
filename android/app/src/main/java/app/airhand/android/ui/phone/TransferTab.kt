@@ -1116,7 +1116,7 @@ fun TransferTab(
                     .widthIn(max = if (isWide) 1360.dp else ContentMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = if (isWide) 14.dp else 16.dp)
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 8.dp),
             ) {
                 YunshuSegmentedBar(
                     items = listOf(

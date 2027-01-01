@@ -517,11 +517,11 @@ function SharePage() {
   );
 }
 
-type DropSubView = "transfer" | "quick" | "pair" | "settings";
+type DropSubView = "quick" | "transfer" | "pair" | "settings";
 
 function DropPage() {
   const t = useT();
-  const [subView, setSubView] = useState<DropSubView>("transfer");
+  const [subView, setSubView] = useState<DropSubView>("quick");
 
   return (
     <PageShell
@@ -531,22 +531,22 @@ function DropPage() {
           <button
             type="button"
             role="tab"
-            aria-selected={subView === "transfer"}
-            className={`ws-subtab ${subView === "transfer" ? "active" : ""}`}
-            onClick={() => setSubView("transfer")}
-          >
-            <IconFolder size={14} />
-            <span>{t("dp.tabDualPane")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={subView === "quick"}
             className={`ws-subtab ${subView === "quick" ? "active" : ""}`}
             onClick={() => setSubView("quick")}
           >
             <IconDrop size={14} />
             <span>{t("dp.tabQuickDrop")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === "transfer"}
+            className={`ws-subtab ${subView === "transfer" ? "active" : ""}`}
+            onClick={() => setSubView("transfer")}
+          >
+            <IconFolder size={14} />
+            <span>{t("dp.tabDualPane")}</span>
           </button>
           <button
             type="button"
@@ -873,8 +873,19 @@ function SettingsPage() {
             </section>
           )}
           {activeSection === "general" && (
-            <div className="st-stack">
-              {!IOS && (
+            IOS ? (
+              <div className="st-stack">
+                {update?.enabled && api.updates && (
+                  <section className="st-section">
+                    <div className="st-section-title">{t("settings.tab.updates")}</div>
+                    <UpdateSettingsTab />
+                  </section>
+                )}
+                <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+              </div>
+            ) : (
+            <div className="st-col-split">
+              <div className="st-col">
                 <section className="st-section">
                   <div className="st-section-title">{t("settings.scenariosTitle")}</div>
                   <div className="st-scenario-grid">
@@ -968,15 +979,18 @@ function SettingsPage() {
                     </label>
                   </div>
                 </section>
-              )}
               {update?.enabled && api.updates && (
                 <section className="st-section">
                   <div className="st-section-title">{t("settings.tab.updates")}</div>
                   <UpdateSettingsTab />
                 </section>
               )}
-              <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+              </div>
+              <div className="st-col">
+                <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+              </div>
             </div>
+            )
           )}
           {activeSection === "host" && <HostSettingsTab />}
           {activeSection === "server" && <ServerSettingsTab />}

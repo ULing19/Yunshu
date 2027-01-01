@@ -326,6 +326,19 @@ object OtgUsbBridge {
         updateWakeLock()
     }
 
+    private fun cleanUsbText(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val cleaned = raw
+            .replace("\u0000", "")
+            .replace("\uFFFD", "")
+            .map { if (it.code < 0x20 || it.code == 0x7F) ' ' else it }
+            .joinToString("")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val hasReadable = cleaned.any { it.isLetterOrDigit() || it.code in 0x4E00..0x9FFF }
+        return if (hasReadable) cleaned else ""
+    }
+
     /** 枚举当前通过 OTG 接入手机/平板的 USB 外设 */
     fun listOtgDevices(context: Context): List<OtgDeviceItem> {
         ensureHotplugReceiver(context)
@@ -333,8 +346,8 @@ object OtgUsbBridge {
         return mgr.deviceList.values.sortedBy { it.deviceName }.map { dev ->
             val chip = detectSerialChip(dev)
             val kind = classifyKind(dev, chip)
-            val prod = runCatching { dev.productName }.getOrNull()?.trim().orEmpty()
-            val mfg = runCatching { dev.manufacturerName }.getOrNull()?.trim().orEmpty()
+            val prod = cleanUsbText(runCatching { dev.productName }.getOrNull())
+            val mfg = cleanUsbText(runCatching { dev.manufacturerName }.getOrNull())
             val fallback = when {
                 chip != null -> chip.displayName
                 kind == "biometric" -> {
@@ -475,6 +488,8 @@ object OtgUsbBridge {
                 }
             }
         }
+        if (vid == 0x8087) return "network"
+        if (vid in setOf(0x046D, 0x1532, 0x048D)) return "hid"
         if (vid in setOf(0x0B95, 0x0BDA) && (dev.deviceClass == 0 || hasNetwork)) {
             if (hasNetwork || dev.interfaceCount <= 2) return "network"
         }

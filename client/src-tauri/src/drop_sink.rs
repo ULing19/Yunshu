@@ -370,10 +370,22 @@ pub fn downloads_root() -> PathBuf {
 
 #[cfg(not(target_os = "ios"))]
 pub fn downloads_root() -> PathBuf {
-    dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Yunshu")
+    #[cfg(windows)]
+    {
+        return crate::host::fs::active_user_downloads_dir()
+            .or_else(dirs::download_dir)
+            .or_else(crate::host::fs::active_user_home_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Yunshu");
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Yunshu")
+    }
 }
 
 pub fn temp_root() -> PathBuf {

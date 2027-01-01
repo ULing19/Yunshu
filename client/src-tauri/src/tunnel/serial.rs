@@ -22,6 +22,10 @@ use tracing::{debug, info, warn};
 
 /// 根据 VID/PID 或描述自动识别常见 USB 转串口 / 烧录芯片
 pub fn identify_chip(vid: Option<u16>, pid: Option<u16>, desc: &str) -> Option<String> {
+    let lower = desc.to_ascii_lowercase();
+    if lower.contains("bluetooth") || desc.contains("蓝牙") {
+        return Some("Bluetooth SPP".into());
+    }
     if let Some(v) = vid {
         return match v {
             0x1a86 => Some(match pid {
@@ -44,7 +48,6 @@ pub fn identify_chip(vid: Option<u16>, pid: Option<u16>, desc: &str) -> Option<S
             _ => None,
         };
     }
-    let lower = desc.to_ascii_lowercase();
     if lower.contains("ch340") || lower.contains("ch341") || lower.contains("wch") {
         Some("CH340/CH341".into())
     } else if lower.contains("ch9102") {
@@ -59,7 +62,7 @@ pub fn identify_chip(vid: Option<u16>, pid: Option<u16>, desc: &str) -> Option<S
         Some("ESP32 USB-JTAG/Serial".into())
     } else if lower.contains("stlink") || lower.contains("st-link") {
         Some("ST-LINK".into())
-    } else if lower.contains("usbmodem") || lower.contains("acm") {
+    } else if lower.contains("usbmodem") || lower.contains("acm") || lower.contains("usb serial") || desc.contains("USB 串行") {
         Some("CDC-ACM".into())
     } else {
         None
@@ -107,26 +110,27 @@ fn list_serial_ports_windows() -> Vec<SerialPortInfo> {
         }
     }
 
-    // 通过轻量 PowerShell 补充友好名与 VID/PID（不弹黑框，超时友好）
-    let mut friendly: HashMap<String, (String, Option<u16>, Option<u16>)> = HashMap::new();
-    let script = r#"Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'" 2>$null | ForEach-Object { "$($_.Name)`t$($_.PNPDeviceID)" }"#;
+    // 通过轻量 PowerShell 补充友好名与 VID/PID（强制 UTF-8 输出并用 OEM/ACP 兜底解码，避免中文乱码）
+    let mut friendly: HashMap<String, (String, Option<u16>, Option<u16>, bool)> = HashMap::new();
+    let script = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'" 2>$null | ForEach-Object { "$($_.Name)`t$($_.PNPDeviceID)" }"#;
     if let Ok(out) = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(0x0800_0000)
         .output()
         && out.status.success()
     {
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = super::usbip::decode_console_bytes(&out.stdout);
         for line in text.lines() {
             let mut parts = line.split('\t');
             let name = parts.next().unwrap_or("").trim();
             let pnp = parts.next().unwrap_or("").trim();
             if let Some(com) = extract_com_from_name(name) {
                 let (vid, pid) = extract_vid_pid(pnp);
+                let is_bt = pnp.to_ascii_uppercase().starts_with("BTHENUM");
                 if !ports.contains(&com) {
                     ports.push(com.clone());
                 }
-                friendly.insert(com, (name.to_string(), vid, pid));
+                friendly.insert(com, (name.to_string(), vid, pid, is_bt));
             }
         }
     }
@@ -140,10 +144,11 @@ fn list_serial_ports_windows() -> Vec<SerialPortInfo> {
     ports
         .into_iter()
         .map(|port| {
-            let (name, vid, pid) = friendly
+            let (name, vid, pid, is_bt) = friendly
                 .remove(&port)
-                .unwrap_or_else(|| (port.clone(), None, None));
-            let chip = identify_chip(vid, pid, &name);
+                .unwrap_or_else(|| (port.clone(), None, None, false));
+            let chip = identify_chip(vid, pid, &name)
+                .or_else(|| if is_bt { Some("Bluetooth SPP".into()) } else { None });
             SerialPortInfo {
                 port,
                 name,

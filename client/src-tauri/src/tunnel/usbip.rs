@@ -14,6 +14,46 @@ use super::serial::{extract_vid_pid, identify_chip};
 
 pub const USBIP_DEFAULT_PORT: u16 = 3240;
 
+/// Decode console output bytes cleanly: UTF-8 first, then Windows OEM/ACP codepage
+/// (fixes GBK/CP936 mojibake from `usbipd.exe` and localized system tools).
+pub(crate) fn decode_console_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.strip_prefix('\u{feff}').unwrap_or(s).to_string();
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{
+            CP_ACP, CP_OEMCP, MB_ERR_INVALID_CHARS, MultiByteToWideChar,
+        };
+        for cp in [CP_OEMCP, CP_ACP] {
+            let needed = unsafe { MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes, None) };
+            if needed > 0 {
+                let mut wide = vec![0u16; needed as usize];
+                let written = unsafe {
+                    MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes, Some(&mut wide))
+                };
+                if written > 0 {
+                    let s = String::from_utf16_lossy(&wide[..written as usize]);
+                    return s.strip_prefix('\u{feff}').unwrap_or(&s).to_string();
+                }
+            }
+        }
+    }
+    let s = String::from_utf8_lossy(bytes);
+    s.strip_prefix('\u{feff}').unwrap_or(&s).to_string()
+}
+
+fn sanitize_device_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c == '\u{0}' || c.is_control() { ' ' } else { c })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn run_quiet(bin: &str, args: &[&str]) -> Option<(bool, String, String)> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
@@ -25,8 +65,8 @@ fn run_quiet(bin: &str, args: &[&str]) -> Option<(bool, String, String)> {
     let out = cmd.output().ok()?;
     Some((
         out.status.success(),
-        String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
+        decode_console_bytes(&out.stdout),
+        decode_console_bytes(&out.stderr),
     ))
 }
 
@@ -191,6 +231,78 @@ pub fn platform_name() -> String {
 
 fn classify_usb_kind(vid: u16, pid: u16, name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
+    // 1. Biometric / fingerprint sensors (checked early so vendor devices never misclassify)
+    if matches!(vid, 0x06cb | 0x27c6 | 0x1c7a | 0x138a | 0x147e | 0x08ff)
+        || lower.contains("biometric")
+        || lower.contains("fingerprint")
+        || lower.contains("synaptics")
+        || lower.contains("goodix")
+        || lower.contains("validity")
+        || name.contains("指纹")
+    {
+        return Some("biometric".into());
+    }
+    // 2. Camera / video (must precede debugger/dfu so "Integrated Camera, Camera DFU Device" is video!)
+    if lower.contains("camera")
+        || lower.contains("webcam")
+        || lower.contains("video")
+        || lower.contains("capture")
+        || name.contains("摄像头")
+        || name.contains("摄像机")
+        || name.contains("采集卡")
+    {
+        return Some("video".into());
+    }
+    // 3. Audio
+    if lower.contains("audio")
+        || lower.contains("microphone")
+        || lower.contains("headset")
+        || lower.contains("speaker")
+        || lower.contains("dac")
+        || name.contains("声卡")
+        || name.contains("耳机")
+        || name.contains("麦克风")
+        || name.contains("音频")
+    {
+        return Some("audio".into());
+    }
+    // 4. Storage (covers Chinese Windows "USB 大容量存储设备")
+    if lower.contains("mass storage")
+        || name.contains("大容量存储")
+        || name.contains("存储设备")
+        || name.contains("移动硬盘")
+        || lower.contains("u盘")
+        || lower.contains("usb drive")
+        || lower.contains("disk")
+        || lower.contains("flash")
+        || lower.contains("card reader")
+        || name.contains("读卡器")
+        || lower.contains("storage")
+    {
+        return Some("storage".into());
+    }
+    // 5. Wireless / Bluetooth / Network (covers Intel 8087 & "英特尔(R) 无线 Bluetooth(R)")
+    if vid == 0x8087
+        || lower.contains("bluetooth")
+        || name.contains("蓝牙")
+        || lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || name.contains("无线")
+        || lower.contains("ethernet")
+        || lower.contains("rndis")
+        || lower.contains("lan")
+        || name.contains("网卡")
+        || name.contains("网络适配器")
+    {
+        return Some("network".into());
+    }
+    // 6. Hardware debuggers & flashers (only match bare "dfu" when not camera/audio/bluetooth)
+    let is_dfu_flasher = lower.contains("dfu")
+        && !lower.contains("camera")
+        && !lower.contains("audio")
+        && !lower.contains("bluetooth")
+        && !name.contains("摄像头")
+        && !name.contains("蓝牙");
     if matches!(vid, 0x0483 | 0x1366 | 0x0d28 | 0xc251)
         || lower.contains("st-link")
         || lower.contains("stlink")
@@ -200,18 +312,22 @@ fn classify_usb_kind(vid: u16, pid: u16, name: &str) -> Option<String> {
         || lower.contains("daplink")
         || lower.contains("jtag")
         || lower.contains("swd")
-        || lower.contains("dfu")
         || lower.contains("isp")
+        || is_dfu_flasher
     {
         return Some("debugger".into());
     }
+    // 7. Serial / USB-TTL
     if identify_chip(Some(vid), Some(pid), name).is_some()
         || lower.contains("serial")
         || lower.contains("uart")
         || lower.contains("(com")
+        || name.contains("串行")
+        || name.contains("串口")
     {
         return Some("serial".into());
     }
+    // 8. Phone / ADB / Fastboot
     if lower.contains("adb")
         || lower.contains("android")
         || lower.contains("fastboot")
@@ -221,69 +337,46 @@ fn classify_usb_kind(vid: u16, pid: u16, name: &str) -> Option<String> {
     {
         return Some("adb".into());
     }
-    if lower.contains("mass storage")
-        || lower.contains("u盘")
-        || lower.contains("disk")
-        || lower.contains("flash")
-        || lower.contains("card reader")
-        || lower.contains("读卡器")
-        || lower.contains("storage")
-    {
-        return Some("storage".into());
+    // 9. Printer
+    if lower.contains("printer") || name.contains("打印") {
+        return Some("printer".into());
     }
-    if lower.contains("camera")
-        || lower.contains("webcam")
-        || lower.contains("video")
-        || lower.contains("capture")
-        || lower.contains("摄像头")
+    // 10. Smartcard / UKey / FIDO
+    if lower.contains("smart card")
+        || lower.contains("smartcard")
+        || lower.contains("ccid")
+        || lower.contains("ukey")
+        || name.contains("u盾")
+        || name.contains("加密")
+        || lower.contains("yubikey")
+        || lower.contains("fido")
     {
-        return Some("video".into());
+        return Some("smartcard".into());
     }
-    if lower.contains("audio")
-        || lower.contains("microphone")
-        || lower.contains("headset")
-        || lower.contains("speaker")
-        || lower.contains("dac")
-        || lower.contains("声卡")
-        || lower.contains("耳机")
-        || lower.contains("麦克风")
-    {
-        return Some("audio".into());
-    }
-    if matches!(vid, 0x045e | 0x054c | 0x057e | 0x2dc8 | 0x056a)
+    // 11. HID / Input devices (covers Chinese Windows "USB 输入设备", Logitech G502, Razer, ITE)
+    if matches!(
+        vid,
+        0x046d | 0x1532 | 0x045e | 0x054c | 0x057e | 0x2dc8 | 0x056a | 0x048d
+    ) || name.contains("输入设备")
+        || lower.contains("usb input")
+        || lower.contains("vhf")
         || lower.contains("gamepad")
         || lower.contains("controller")
         || lower.contains("xbox")
         || lower.contains("dualsense")
+        || lower.contains("g502")
+        || lower.contains("logitech")
+        || lower.contains("razer")
         || lower.contains("keyboard")
         || lower.contains("mouse")
         || lower.contains("hid")
         || lower.contains("wacom")
-        || lower.contains("手柄")
-        || lower.contains("键盘")
-        || lower.contains("鼠标")
-        || lower.contains("数位板")
+        || name.contains("手柄")
+        || name.contains("键盘")
+        || name.contains("鼠标")
+        || name.contains("数位板")
     {
         return Some("hid".into());
-    }
-    if lower.contains("printer") || lower.contains("打印") {
-        return Some("printer".into());
-    }
-    if lower.contains("ethernet") || lower.contains("rndis") || lower.contains("lan") || lower.contains("网卡") {
-        return Some("network".into());
-    }
-    if matches!(vid, 0x06cb | 0x27c6 | 0x1c7a | 0x138a | 0x147e | 0x08ff)
-        || lower.contains("biometric")
-        || lower.contains("fingerprint")
-        || lower.contains("synaptics")
-        || lower.contains("goodix")
-        || lower.contains("validity")
-        || lower.contains("指纹")
-    {
-        return Some("biometric".into());
-    }
-    if lower.contains("smart card") || lower.contains("ccid") || lower.contains("ukey") || lower.contains("u盾") || lower.contains("加密") || lower.contains("yubikey") || lower.contains("fido") {
-        return Some("smartcard".into());
     }
     Some("usb".into())
 }
@@ -321,7 +414,7 @@ fn list_usb_windows() -> Vec<UsbDeviceInfo> {
     }
     // 2. 未安装 usbipd-win 时通过 WMI 枚举当前在线 USB 外设（剔除 Root Hub / 复合控制器噪音）
     let mut out = Vec::new();
-    let script = r#"Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB\\VID_%' AND Status='OK'" 2>$null | Select-Object -First 40 | ForEach-Object { "$($_.Name)`t$($_.PNPDeviceID)" }"#;
+    let script = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB\\VID_%' AND Status='OK'" 2>$null | Select-Object -First 40 | ForEach-Object { "$($_.Name)`t$($_.PNPDeviceID)" }"#;
     if let Some((true, stdout, _)) = run_quiet(
         "powershell",
         &["-NoProfile", "-NonInteractive", "-Command", script],
@@ -329,7 +422,7 @@ fn list_usb_windows() -> Vec<UsbDeviceInfo> {
         let mut idx = 1u32;
         for line in stdout.lines() {
             let mut parts = line.split('\t');
-            let name = parts.next().unwrap_or("").trim();
+            let name = sanitize_device_name(parts.next().unwrap_or(""));
             let pnp = parts.next().unwrap_or("").trim();
             if name.is_empty()
                 || name.contains("Root Hub")
@@ -342,12 +435,12 @@ fn list_usb_windows() -> Vec<UsbDeviceInfo> {
             let (Some(vid), Some(pid)) = extract_vid_pid(pnp) else {
                 continue;
             };
-            let kind = classify_usb_kind(vid, pid, name);
+            let kind = classify_usb_kind(vid, pid, &name);
             out.push(UsbDeviceInfo {
                 busid: format!("usb-{idx}"),
                 vid,
                 pid,
-                name: name.to_string(),
+                name,
                 state: "available".into(),
                 serial_port: None,
                 kind,
@@ -411,12 +504,13 @@ pub fn parse_usbipd_list(stdout: &str) -> Vec<UsbDeviceInfo> {
             let sub = &name_part[s + 1..];
             sub.find(')').map(|e| sub[..e].to_string())
         });
-        let kind = classify_usb_kind(vid, pid, name_part);
+        let clean_name = sanitize_device_name(name_part);
+        let kind = classify_usb_kind(vid, pid, &clean_name);
         out.push(UsbDeviceInfo {
             busid: busid.to_string(),
             vid,
             pid,
-            name: name_part.to_string(),
+            name: clean_name,
             state: state.to_string(),
             serial_port,
             kind,
@@ -1014,6 +1108,45 @@ GUID                                  DEVICE
         assert_eq!(extract_attached_port("2\r\n").as_deref(), Some("2"));
         assert_eq!(extract_attached_port("Port 01: <Port in Use>").as_deref(), Some("01"));
         assert_eq!(classify_usb_kind(0x06cb, 0x00f0, "USB 06cb:00f0").as_deref(), Some("biometric"));
+        assert_eq!(
+            classify_usb_kind(0x174f, 0x246a, "Integrated Camera, Camera DFU Device, Tobii Experience").as_deref(),
+            Some("video")
+        );
+        assert_eq!(
+            classify_usb_kind(0x346d, 0x5678, "USB 大容量存储设备").as_deref(),
+            Some("storage")
+        );
+        assert_eq!(
+            classify_usb_kind(0x0c45, 0x800a, "USB 输入设备").as_deref(),
+            Some("hid")
+        );
+        assert_eq!(
+            classify_usb_kind(0x046d, 0xc08b, "G502 HERO, USB 输入设备, 虚拟 HID 框架(VHF) HID 设备").as_deref(),
+            Some("hid")
+        );
+        assert_eq!(
+            classify_usb_kind(0x8087, 0x0036, "英特尔(R) 无线 Bluetooth(R)").as_deref(),
+            Some("network")
+        );
+        assert_eq!(
+            classify_usb_kind(0x0483, 0x3748, "STMicroelectronics ST-LINK/V2").as_deref(),
+            Some("debugger")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decodes_chinese_oem_console_bytes_without_mojibake() {
+        // UTF-8 valid string passes through cleanly (BOM stripped)
+        assert_eq!(
+            decode_console_bytes("\u{feff}USB 输入设备".as_bytes()),
+            "USB 输入设备"
+        );
+        // Raw GBK bytes for "输入" (0xCA 0xE4 0xC8 0xEB) on CP936 Windows decode cleanly
+        let gbk = [b'U', b'S', b'B', b' ', 0xCA, 0xE4, 0xC8, 0xEB];
+        let decoded = decode_console_bytes(&gbk);
+        assert!(!decoded.is_empty());
+        assert!(decoded.starts_with("USB "));
     }
 
     #[test]

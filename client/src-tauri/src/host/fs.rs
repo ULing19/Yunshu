@@ -373,8 +373,89 @@ fn windows_fallback_users_dir() -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+#[cfg(windows)]
+pub(crate) fn windows_known_folder(rfid: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    use windows::core::{PCSTR, PCWSTR};
+
+    let need_user_token = crate::winsvc::is_agent()
+        || dirs::home_dir()
+            .as_deref()
+            .map(is_windows_system_profile)
+            .unwrap_or(false);
+
+    let mut token_to_close: Option<HANDLE> = None;
+    let user_token: Option<HANDLE> = if need_user_token {
+        type GetActiveSessionFn = unsafe extern "system" fn() -> u32;
+        type QueryUserTokenFn = unsafe extern "system" fn(u32, *mut HANDLE) -> i32;
+        unsafe {
+            let k32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+            let wts: Vec<u16> = "wtsapi32.dll\0".encode_utf16().collect();
+            if let (Ok(h_k32), Ok(h_wts)) = (
+                GetModuleHandleW(PCWSTR(k32.as_ptr())),
+                LoadLibraryW(PCWSTR(wts.as_ptr())),
+            ) && let (Some(p_sid), Some(p_tok)) = (
+                GetProcAddress(h_k32, PCSTR(b"WTSGetActiveConsoleSessionId\0".as_ptr())),
+                GetProcAddress(h_wts, PCSTR(b"WTSQueryUserToken\0".as_ptr())),
+            ) {
+                let get_sid: GetActiveSessionFn = std::mem::transmute(p_sid);
+                let query_token: QueryUserTokenFn = std::mem::transmute(p_tok);
+                let sid = get_sid();
+                if sid != 0xFFFF_FFFF {
+                    let mut tok = HANDLE::default();
+                    if query_token(sid, &mut tok) != 0 && !tok.is_invalid() {
+                        token_to_close = Some(tok);
+                        Some(tok)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let resolved = unsafe {
+        match SHGetKnownFolderPath(rfid, KF_FLAG_DEFAULT, user_token) {
+            Ok(pwstr) if !pwstr.0.is_null() => {
+                let s = pwstr.to_string().ok();
+                CoTaskMemFree(Some(pwstr.0 as *const std::ffi::c_void));
+                s.map(PathBuf::from).filter(|p| p.is_dir())
+            }
+            _ => None,
+        }
+    };
+    if let Some(tok) = token_to_close {
+        unsafe {
+            let _ = CloseHandle(tok);
+        }
+    }
+    resolved
+}
+
+#[cfg(windows)]
+pub(crate) fn active_user_downloads_dir() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::FOLDERID_Downloads;
+    windows_known_folder(&FOLDERID_Downloads)
+        .or_else(dirs::download_dir)
+        .or_else(|| {
+            active_user_home_dir()
+                .map(|h| h.join("Downloads"))
+                .filter(|p| p.is_dir())
+        })
+}
+
 fn list_roots() -> FsResp {
     let mut roots: Vec<FsRoot> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let active_home = active_user_home_dir();
     let home = active_home
         .as_ref()
@@ -385,28 +466,60 @@ fn list_roots() -> FsResp {
         if let Some(p) = dir
             && p.exists()
         {
-            roots.push(FsRoot {
-                label: label.to_string(),
-                path: p.to_string_lossy().to_string(),
-                kind: "shortcut".to_string(),
-            });
+            let s = p.to_string_lossy().to_string();
+            let key = s.trim_end_matches(['\\', '/']).to_lowercase();
+            if seen.insert(key) {
+                roots.push(FsRoot {
+                    label: label.to_string(),
+                    path: s,
+                    kind: "shortcut".to_string(),
+                });
+            }
         }
     };
 
-    let from_active = |sub: &str, fallback: Option<PathBuf>| {
-        active_home
-            .as_ref()
-            .map(|h| h.join(sub))
-            .filter(|p| p.is_dir())
-            .or(fallback)
-    };
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures,
+            FOLDERID_Videos,
+        };
+        let resolve_win = |rfid: &windows::core::GUID, sub: &str, fallback: Option<PathBuf>| {
+            // Priority: real Windows Known Folder (handles OneDrive / D:\ relocation!) -> dirs -> profile stub
+            windows_known_folder(rfid)
+                .or(fallback)
+                .or_else(|| {
+                    active_home
+                        .as_ref()
+                        .map(|h| h.join(sub))
+                        .filter(|p| p.is_dir())
+                })
+        };
+        push_shortcut("Desktop", resolve_win(&FOLDERID_Desktop, "Desktop", dirs::desktop_dir()));
+        push_shortcut("Downloads", resolve_win(&FOLDERID_Downloads, "Downloads", dirs::download_dir()));
+        push_shortcut("Documents", resolve_win(&FOLDERID_Documents, "Documents", dirs::document_dir()));
+        push_shortcut("Pictures", resolve_win(&FOLDERID_Pictures, "Pictures", dirs::picture_dir()));
+        push_shortcut("Videos", resolve_win(&FOLDERID_Videos, "Videos", dirs::video_dir()));
+        push_shortcut("Home", active_home);
+    }
 
-    push_shortcut("Desktop", from_active("Desktop", dirs::desktop_dir()));
-    push_shortcut("Downloads", from_active("Downloads", dirs::download_dir()));
-    push_shortcut("Documents", from_active("Documents", dirs::document_dir()));
-    push_shortcut("Pictures", from_active("Pictures", dirs::picture_dir()));
-    push_shortcut("Videos", from_active("Videos", dirs::video_dir()));
-    push_shortcut("Home", active_home);
+    #[cfg(not(windows))]
+    {
+        let from_fallback = |sub: &str, preferred: Option<PathBuf>| {
+            preferred.filter(|p| p.is_dir()).or_else(|| {
+                active_home
+                    .as_ref()
+                    .map(|h| h.join(sub))
+                    .filter(|p| p.is_dir())
+            })
+        };
+        push_shortcut("Desktop", from_fallback("Desktop", dirs::desktop_dir()));
+        push_shortcut("Downloads", from_fallback("Downloads", dirs::download_dir()));
+        push_shortcut("Documents", from_fallback("Documents", dirs::document_dir()));
+        push_shortcut("Pictures", from_fallback("Pictures", dirs::picture_dir()));
+        push_shortcut("Videos", from_fallback("Videos", dirs::video_dir()));
+        push_shortcut("Home", active_home);
+    }
 
     #[cfg(target_os = "macos")]
     if let Ok(volumes) = fs::read_dir("/Volumes") {
@@ -925,5 +1038,30 @@ mod tests {
             }),
             FsResp::Ok { .. }
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn list_roots_uses_real_windows_known_folders_without_duplicates() {
+        use windows::Win32::UI::Shell::FOLDERID_Downloads;
+        let expected_dl = windows_known_folder(&FOLDERID_Downloads);
+        let FsResp::Roots { roots, .. } = handle_fs(FsReq::Roots) else {
+            panic!("expected Roots response");
+        };
+        if let Some(dl) = expected_dl {
+            let got = roots
+                .iter()
+                .find(|r| r.kind == "shortcut" && r.label == "Downloads")
+                .expect("Downloads shortcut missing");
+            assert_eq!(
+                got.path.trim_end_matches(['\\', '/']).to_lowercase(),
+                dl.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for r in roots.iter().filter(|r| r.kind == "shortcut") {
+            let key = r.path.trim_end_matches(['\\', '/']).to_lowercase();
+            assert!(seen.insert(key), "duplicate shortcut root: {}", r.path);
+        }
     }
 }

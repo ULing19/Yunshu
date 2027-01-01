@@ -253,64 +253,70 @@ function PairPanel({ snap, load, onSettings, onTransfer }: {
     );
   }
   return (
-    <div className="sd-pair">
-      {count > 0 && onTransfer && (
-        <div className="sd-banner ok">
-          <span>{t("sd.pairOnline", { count })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
-          <button type="button" className="chip-btn accent" onClick={onTransfer}>{t("sd.goTransfer")}</button>
-        </div>
-      )}
-      {serverUri && (
-        <div
-          className="segmented sd-qr-switch sliding"
-          style={{ "--seg-count": 2, "--seg-idx": room ? 0 : 1 } as React.CSSProperties}
-        >
-          <span className="seg-thumb" aria-hidden="true" />
-          <button type="button" className={room ? "active" : ""} aria-pressed={room} onClick={() => setShowServer(false)}>
-            {t("sd.qrRoom")}
-          </button>
-          <button type="button" className={room ? "" : "active"} aria-pressed={!room} onClick={() => setShowServer(true)}>
-            {t("sd.qrServer")}
-          </button>
-        </div>
-      )}
-      {uri ? (
-        <>
-          <div className="muted small center">
+    <div className="sd-pair sd-pair-grid">
+      <div className="sd-pair-qr-col">
+        {serverUri && (
+          <div
+            className="segmented sd-qr-switch sliding"
+            style={{ "--seg-count": 2, "--seg-idx": room ? 0 : 1 } as React.CSSProperties}
+          >
+            <span className="seg-thumb" aria-hidden="true" />
+            <button type="button" className={room ? "active" : ""} aria-pressed={room} onClick={() => setShowServer(false)}>
+              {t("sd.qrRoom")}
+            </button>
+            <button type="button" className={room ? "" : "active"} aria-pressed={!room} onClick={() => setShowServer(true)}>
+              {t("sd.qrServer")}
+            </button>
+          </div>
+        )}
+        {uri ? (
+          <>
+            <div className="sd-qr-wrap dp-qr-frame">
+              <QrMatrixSvg text={uri} size={200} />
+            </div>
+            {room && load === "failed" && <span role="alert" className="small muted">{t("sd.roomFailed")}</span>}
+          </>
+        ) : <RoomStatus load={load} />}
+      </div>
+      <div className="sd-pair-info-col">
+        {count > 0 && onTransfer && (
+          <div className="sd-banner ok">
+            <span>{t("sd.pairOnline", { count })}{snap.peerNames.length > 0 && ` · ${snap.peerNames.join("、")}`}</span>
+            <button type="button" className="chip-btn accent" onClick={onTransfer}>{t("sd.goTransfer")}</button>
+          </div>
+        )}
+        {uri && (
+          <div className="muted small">
             {room ? t(snap.accountRoom ? "sd.accountRoomHint" : "sd.pairHint") : t("sd.serverQrHint")}
           </div>
-          <div className="sd-qr-wrap dp-qr-frame">
-            <QrMatrixSvg text={uri} size={196} />
-          </div>
-          {room && load === "failed" && <span role="alert" className="small muted">{t("sd.roomFailed")}</span>}
-        </>
-      ) : <RoomStatus load={load} />}
-      <div className="sd-pair-actions">
-        {IOS && (
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => void scanAndApplyIosQr()}>
-            <IconQr size={13} /> {t("qr.scanJoinRoom")}
-          </button>
         )}
-        <QrCopyButton uri={uri} link />
-        {room && snap.qrUrl && !snap.accountRoom && (
-          <button type="button" className="btn btn-sm" disabled={load === "loading"} onClick={() => void dropSession?.request(true)}>
-            <IconRefresh size={13} /> {t("sd.newRoom")}
+        <div className="sd-pair-actions">
+          {IOS && (
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => void scanAndApplyIosQr()}>
+              <IconQr size={13} /> {t("qr.scanJoinRoom")}
+            </button>
+          )}
+          <QrCopyButton uri={uri} link />
+          {room && snap.qrUrl && !snap.accountRoom && (
+            <button type="button" className="btn btn-sm" disabled={load === "loading"} onClick={() => void dropSession?.request(true)}>
+              <IconRefresh size={13} /> {t("sd.newRoom")}
+            </button>
+          )}
+        </div>
+        <div className="sd-text-row" style={{ width: "100%", marginTop: 4 }}>
+          <input
+            className="sp-input"
+            value={joinLink}
+            onChange={(e) => setJoinLink(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void submitJoinLink(); }}
+            placeholder={t("qr.pasteRoomLink")}
+          />
+          <button type="button" className="btn btn-sm" disabled={!joinLink.trim()} onClick={() => void submitJoinLink()}>
+            {t("qr.importApply")}
           </button>
-        )}
+        </div>
+        {joinNotice && <div className={`wd-status ${joinNotice.ok ? "ok" : "err"}`}>{joinNotice.text}</div>}
       </div>
-      <div className="sd-text-row" style={{ width: "100%", marginTop: 8 }}>
-        <input
-          className="sp-input"
-          value={joinLink}
-          onChange={(e) => setJoinLink(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") void submitJoinLink(); }}
-          placeholder={t("qr.pasteRoomLink")}
-        />
-        <button type="button" className="btn btn-sm" disabled={!joinLink.trim()} onClick={() => void submitJoinLink()}>
-          {t("qr.importApply")}
-        </button>
-      </div>
-      {joinNotice && <div className={`wd-status ${joinNotice.ok ? "ok" : "err"}`}>{joinNotice.text}</div>}
     </div>
   );
 }
@@ -529,200 +535,234 @@ export function EmbeddedDropPanel({
           </div>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
             {onSwitchMode && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
-              >
-                <IconQr size={13} />
-                <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onSwitchMode("transfer")}
+                >
+                  <span>{t("dp.tabDualPane")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
+                >
+                  <IconQr size={13} />
+                  <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Spacious Drag & Drop Zone */}
-        <div
-          className={`dp2-quick-dropzone ${dropHover ? "drag-over" : ""} ${paired ? "ready" : ""}`}
-          data-quick-drop="1"
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDropHover(true);
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) setDropHover(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDropHover(false);
-            const files = Array.from(e.dataTransfer.files || []);
-            if (files.length > 0) void sendQuickBrowserFiles(files);
-          }}
-        >
-          <span className="dp2-quick-dropzone-icon" aria-hidden="true">
-            <IconDrop size={26} />
-          </span>
-          <strong className="dp2-quick-dropzone-title">
-            {dropHover ? t("dp.quickZoneActive") : t("dp.quickZoneTitle")}
-          </strong>
-          <span className="muted small">
-            {hasRemote && !hasScanDrop
-              ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
-              : t("dp.quickZoneHint")}
-          </span>
-          <input
-            ref={quickFileInputRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              const files = Array.from(e.target.files || []);
-              e.target.value = "";
-              if (files.length > 0) void sendQuickBrowserFiles(files);
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!paired}
-            onClick={() => quickFileInputRef.current?.click()}
-          >
-            <IconDrop size={14} /> {t("dp.pickFiles")}
-          </button>
-        </div>
-
-        {/* Full-width Unclipped Text/Link + Clipboard Cards */}
-        <div className="dp2-quick-cards">
-          <div className="st-card dp2-quick-card">
-            <div className="dp2-quick-card-head">
-              <strong>{t("dp.quickTextTitle")}</strong>
-            </div>
-            <div className="dp2-quick-text-row">
+        {/* Full-height 2-Column Bento Layout (Zero Bottom/Right Whitespace!) */}
+        <div className="dp2-quick-bento">
+          <div className="dp2-quick-left">
+            {/* Spacious Drag & Drop Zone */}
+            <div
+              className={`dp2-quick-dropzone ${dropHover ? "drag-over" : ""} ${paired ? "ready" : ""}`}
+              data-quick-drop="1"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDropHover(true);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setDropHover(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDropHover(false);
+                const files = Array.from(e.dataTransfer.files || []);
+                if (files.length > 0) void sendQuickBrowserFiles(files);
+              }}
+            >
+              <span className="dp2-quick-dropzone-icon" aria-hidden="true">
+                <IconDrop size={26} />
+              </span>
+              <strong className="dp2-quick-dropzone-title">
+                {dropHover ? t("dp.quickZoneActive") : t("dp.quickZoneTitle")}
+              </strong>
+              <span className="muted small">
+                {hasRemote && !hasScanDrop
+                  ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+                  : t("dp.quickZoneHint")}
+              </span>
               <input
-                className="sp-input dp2-quick-full-input"
-                value={textDraft}
-                onChange={(e) => setTextDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && paired) void sendText();
+                ref={quickFileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = "";
+                  if (files.length > 0) void sendQuickBrowserFiles(files);
                 }}
-                placeholder={t("sd.textPlaceholder")}
-                disabled={!paired}
               />
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!paired || !textDraft.trim()}
-                onClick={() => void sendText()}
+                disabled={!paired}
+                onClick={() => quickFileInputRef.current?.click()}
               >
-                {t("sd.send")}
+                <IconDrop size={14} /> {t("dp.pickFiles")}
               </button>
             </div>
-          </div>
 
-          <div className="st-card dp2-quick-card">
-            <div className="dp2-quick-card-head">
-              <strong>{t("dp.quickClipTitle")}</strong>
+            {/* Full-width Unclipped Text/Link Send Card */}
+            <div className="st-card dp2-quick-card">
+              <div className="dp2-quick-card-head">
+                <strong>{t("dp.quickTextTitle")}</strong>
+              </div>
+              <div className="dp2-quick-text-row">
+                <input
+                  className="sp-input dp2-quick-full-input"
+                  value={textDraft}
+                  onChange={(e) => setTextDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && paired) void sendText();
+                  }}
+                  placeholder={t("sd.textPlaceholder")}
+                  disabled={!paired}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!paired || !textDraft.trim()}
+                  onClick={() => void sendText()}
+                >
+                  {t("sd.send")}
+                </button>
+              </div>
+            </div>
+
+            {/* Compact 1-Row Clipboard Card */}
+            <div className="st-card dp2-quick-card dp2-quick-clip-card">
+              <div className="dp2-quick-clip-meta">
+                <strong>{t("dp.quickClipTitle")}</strong>
+                <span className="muted small ellipsis">
+                  {snap.clipPreview.kind === "none" ? t("dp.quickClipEmpty") : snap.clipPreview.summary}
+                </span>
+              </div>
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={!paired || (!IOS && snap.clipPreview.kind === "none")}
                 onClick={() => void sendClipboard()}
+                style={{ flexShrink: 0 }}
               >
                 <IconClipboard size={13} />
                 <span>{t("sd.sendClip")}</span>
               </button>
             </div>
-            <div className="dp2-quick-clip-preview muted small ellipsis">
-              {snap.clipPreview.kind === "none" ? t("dp.quickClipEmpty") : snap.clipPreview.summary}
-            </div>
           </div>
-        </div>
 
-        {/* Inline Offers, Active Transfers & Recent Records */}
-        <div className="st-card dp2-quick-history">
-          <div className="dp2-quick-history-head">
-            <strong>{t("dp.quickHistoryTitle")}</strong>
-            {snap.records.length > 0 && (
-              <button
-                type="button"
-                className="dp2-q-link danger"
-                onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
-              >
-                {t("dp.queueClearDone")}
-              </button>
-            )}
-          </div>
-          {incomingOffers.length === 0 && activeTransfers.length === 0 && snap.records.length === 0 ? (
-            <div className="dp2-empty muted small" style={{ padding: "22px 16px" }}>{t("dp.queueEmpty")}</div>
-          ) : (
-            <div className="dp2-quick-history-list">
-              {incomingOffers.map((offer) => (
-                <div key={`qo:${offer.id}`} className="dp2-quick-hist-row pending">
-                  <div className="dp2-quick-hist-meta">
-                    <strong className="ellipsis">
-                      {offer.files.length === 1 ? offer.files[0].name : `${offer.files[0]?.name ?? "File"} (+${offer.files.length - 1})`}
-                    </strong>
-                    <span className="muted small">{offer.senderName}</span>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => void invoke("scandrop_decide_download", { id: offer.id, accept: true }).catch((e) => showToast(String(e), 2800))}
-                    >
-                      {t("dp.accept")}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void invoke("scandrop_decide_download", { id: offer.id, accept: false }).catch((e) => showToast(String(e), 2800))}
-                    >
-                      {t("dp.decline")}
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {activeTransfers.map((tr) => {
-                const pct = tr.size > 0 ? Math.min(100, Math.round((tr.transferredBytes * 100) / tr.size)) : 0;
-                return (
-                  <div key={`qa:${tr.id}`} className="dp2-quick-hist-row">
+          {/* Right Column: Full-height Pending Offers + Auto-Accept + Recent History */}
+          <div className="st-card dp2-quick-history dp2-quick-right">
+            <div className="dp2-quick-history-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <strong>{t("dp.quickHistoryTitle")}</strong>
+                {incomingOffers.length > 0 && (
+                  <span className="dp2-badge warn">{incomingOffers.length}</span>
+                )}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <label className="dp2-auto-accept" title={t("drop.autoAcceptHint")}>
+                  <span>{t("drop.autoAcceptShort")}</span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={snap.dropAutoAccept !== false}
+                    onChange={(e) => {
+                      void api.scandrop?.setAutoAccept?.(e.target.checked).catch((err) => showToast(String(err), 2800));
+                    }}
+                  />
+                </label>
+                {snap.records.length > 0 && (
+                  <button
+                    type="button"
+                    className="dp2-q-link danger"
+                    onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
+                  >
+                    {t("dp.queueClearDone")}
+                  </button>
+                )}
+              </div>
+            </div>
+            {incomingOffers.length === 0 && activeTransfers.length === 0 && snap.records.length === 0 ? (
+              <div className="dp2-empty muted small" style={{ flex: 1, display: "grid", placeItems: "center" }}>
+                {t("dp.queueEmpty")}
+              </div>
+            ) : (
+              <div className="dp2-quick-history-list">
+                {incomingOffers.map((offer) => (
+                  <div key={`qo:${offer.id}`} className="dp2-quick-hist-row pending">
                     <div className="dp2-quick-hist-meta">
-                      <span className="ellipsis">{tr.name}</span>
-                      <span className="muted small">{tr.peerName} · {pct}%</span>
+                      <strong className="ellipsis">
+                        {offer.files.length === 1 ? offer.files[0].name : `${offer.files[0]?.name ?? "File"} (+${offer.files.length - 1})`}
+                      </strong>
+                      <span className="muted small">{offer.senderName}</span>
                     </div>
-                    <div className="dp2-prog-track" style={{ width: 110 }}><div className="dp2-prog-fill" style={{ width: `${pct}%` }} /></div>
-                  </div>
-                );
-              })}
-              {snap.records.slice(0, 20).map((rec) => (
-                <div key={`qr:${rec.id}`} className="dp2-quick-hist-row">
-                  <div className="dp2-quick-hist-meta">
-                    <span className="ellipsis" title={rec.title}>{rec.title}</span>
-                    <span className="muted small ellipsis">{rec.preview}</span>
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexShrink: 0, alignItems: "center" }}>
-                    <span className={`dp2-st-tag ${rec.outgoing ? "sent" : "received"}`}>
-                      {rec.outgoing ? t("dp.stSent") : t("dp.stReceived")}
-                    </span>
-                    {!rec.dangerous && !rec.path && (
-                      <button type="button" className="dp2-q-link" onClick={() => void copyRecord(rec)}>
-                        {t("sd.copy")}
-                      </button>
-                    )}
-                    {rec.path && !rec.dangerous && (
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                       <button
                         type="button"
-                        className="dp2-q-link primary"
-                        onClick={() => void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))}
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void invoke("scandrop_decide_download", { id: offer.id, accept: true }).catch((e) => showToast(String(e), 2800))}
                       >
-                        {t(IOS ? "sd.shareFile" : "sd.openFile")}
+                        {t("dp.accept")}
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void invoke("scandrop_decide_download", { id: offer.id, accept: false }).catch((e) => showToast(String(e), 2800))}
+                      >
+                        {t("dp.decline")}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+                {activeTransfers.map((tr) => {
+                  const pct = tr.size > 0 ? Math.min(100, Math.round((tr.transferredBytes * 100) / tr.size)) : 0;
+                  return (
+                    <div key={`qa:${tr.id}`} className="dp2-quick-hist-row">
+                      <div className="dp2-quick-hist-meta">
+                        <span className="ellipsis">{tr.name}</span>
+                        <span className="muted small">{tr.peerName} · {pct}%</span>
+                      </div>
+                      <div className="dp2-prog-track" style={{ width: 96 }}><div className="dp2-prog-fill" style={{ width: `${pct}%` }} /></div>
+                    </div>
+                  );
+                })}
+                {snap.records.slice(0, 30).map((rec) => (
+                  <div key={`qr:${rec.id}`} className="dp2-quick-hist-row">
+                    <div className="dp2-quick-hist-meta">
+                      <span className="ellipsis" title={rec.title}>{rec.title}</span>
+                      <span className="muted small ellipsis">{rec.preview}</span>
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexShrink: 0, alignItems: "center" }}>
+                      <span className={`dp2-st-tag ${rec.outgoing ? "sent" : "received"}`}>
+                        {rec.outgoing ? t("dp.stSent") : t("dp.stReceived")}
+                      </span>
+                      {!rec.dangerous && !rec.path && (
+                        <button type="button" className="dp2-q-link" onClick={() => void copyRecord(rec)}>
+                          {t("sd.copy")}
+                        </button>
+                      )}
+                      {rec.path && !rec.dangerous && (
+                        <button
+                          type="button"
+                          className="dp2-q-link primary"
+                          onClick={() => void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))}
+                        >
+                          {t(IOS ? "sd.shareFile" : "sd.openFile")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );

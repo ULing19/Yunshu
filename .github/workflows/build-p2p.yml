@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.4"
+        default: "0.12.5"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.4' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.5' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,24 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.5 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 拖入快传置顶与全端留白优化、Windows 真实已知目录与 USB/串口乱码分类修复（Windows / macOS / Linux / Android / iOS）
+
+          - **「拖入快传」置顶为「文件快传」默认首页**：
+            - 桌面 / iOS 端「文件快传」页签顺序调整为：**`拖入快传`（默认）** → `双向互传` → `扫码配对` → `快传设置`；「拖入快传」升级为全高双栏 Bento 布局（左栏大面积拖拽区 + 完整文字/链接发送框 + 紧凑剪贴板条，右栏全高待确认/最近记录与自动接收开关）。
+          - **根目录与下载目录按系统真实路径解析（不再锁死 `C:` 盘）**：
+            - Windows 端 `host/fs.rs` 与 `drop_sink.rs` 优先调用 `SHGetKnownFolderPath`（支持系统服务 `--agent` 模式下通过当前控制台用户令牌查询）读取真实的桌面 / 下载 / 文档 / 图片 / 视频路径，完美兼容 OneDrive 与迁至 `D:` / 其他盘符的用户目录，并对快捷入口去重。
+          - **修复 USB 与串口设备中文乱码与分类错误**：
+            - Windows 端 `usbip.rs` 与 `serial.rs` 新增 `decode_console_bytes`（优先 UTF-8，回退 OEM/ACP 代码页解码 GBK 输出），并对 PowerShell 查询强制 `UTF-8` 输出，彻底消除 `usbipd.exe list` 与蓝牙/串口中文名乱码。
+            - 重排 `classify_usb_kind` 分类优先级并补齐中文关键字（如 `USB 大容量存储设备` → 存储、`USB 输入设备` / `G502 HERO` → 外设 HID、`英特尔(R) 无线 Bluetooth(R)` → 无线/蓝牙、`Integrated Camera, Camera DFU Device` → 视频而非调试器）；串口枚举识别 `BTHENUM` / 蓝牙串口为 `Bluetooth SPP`。
+            - Android `OtgUsbBridge` 清理廉价外设描述符中的控制字符/乱码并补齐常见外设 VID 分类。
+          - **逐页减少留白、提升空间利用率**：
+            - 桌面 / iOS 移除双栏文件互传固定高度上限（自适应撑满窗口消除底部留白）；「扫码配对」升级为宽屏双栏横向卡片；「设置中心 → 常规」升级为双栏 Bento 网格；收紧各页外边距与「此设备」横条间距。
+            - Android「共享本机」在平板/横屏下升级为双栏并行展示（主控面板 + 权限列表，宽度放宽至 `1280dp`）；收紧「传文件」快捷发送卡片垂直留白。
           CHANGES
           fi
           if [ "$v" = 0.12.4 ]; then
