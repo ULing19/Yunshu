@@ -327,7 +327,7 @@ private fun formatShortDate(ms: Long?): String {
 
 private fun osShortTag(os: String): String = when (OsKind.of(os)) {
     OsKind.WINDOWS -> "Win"
-    OsKind.MACOS -> "Mac"
+    OsKind.MAC -> "Mac"
     OsKind.LINUX -> "Linux"
     OsKind.ANDROID -> "Android"
     OsKind.IOS -> "iOS"

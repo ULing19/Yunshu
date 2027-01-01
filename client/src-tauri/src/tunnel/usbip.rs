@@ -853,7 +853,6 @@ pub fn detach_usb_device(port_num: &str) {
     let _ = port_num;
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
 fn extract_attached_port(text: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();
