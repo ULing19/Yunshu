@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use serial::{PtyBridge, SerialBridgeServer, list_serial_ports};
 use usbip::{
-    attach_usb_device, bind_usb_device, detach_usb_device, install_usbip_driver, list_usb_devices,
-    platform_name, unbind_usb_device, usbip_client_ready, usbip_server_ready,
+    attach_usb_device, bind_usb_device, detach_usb_device, detach_usb_target, install_usbip_driver,
+    list_usb_devices, platform_name, unbind_usb_device, usbip_client_ready, usbip_server_ready,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +52,7 @@ enum LocalShare {
 struct LocalManager {
     shares: HashMap<String, LocalShare>,
     ptys: HashMap<u16, PtyBridge>,
+    attached_usbip: HashMap<String, (String, u16, String)>,
 }
 
 fn manager() -> &'static Mutex<LocalManager> {
@@ -123,11 +124,20 @@ pub fn stop_local_pty(tcp_port: u16) {
 
 pub fn attach_local_usbip(bind_host: String, tcp_port: u16, busid: String) -> LocalAttachResult {
     match attach_usb_device(&bind_host, tcp_port, &busid) {
-        Ok(port_num) => LocalAttachResult {
-            attached: true,
-            port_num,
-            message: None,
-        },
+        Ok(port_num) => {
+            if let Some(ref p) = port_num {
+                manager()
+                    .lock()
+                    .unwrap()
+                    .attached_usbip
+                    .insert(p.clone(), (bind_host, tcp_port, busid));
+            }
+            LocalAttachResult {
+                attached: true,
+                port_num,
+                message: None,
+            }
+        }
         Err(e) => LocalAttachResult {
             attached: false,
             port_num: None,
@@ -141,13 +151,21 @@ pub fn install_local_usbip_driver(role: String) -> Result<String, String> {
 }
 
 pub fn detach_local_usbip(port_num: String) {
-    detach_usb_device(&port_num);
+    let meta = manager().lock().unwrap().attached_usbip.remove(&port_num);
+    if let Some((host, tcp_port, busid)) = meta {
+        detach_usb_target(&host, tcp_port, &busid, Some(&port_num));
+    } else {
+        detach_usb_device(&port_num);
+    }
 }
 
 /// 控制台退出时释放所有本地串口桥、PTY 与 USB/IP 共享绑定
 pub fn shutdown_all() {
     let mut guard = manager().lock().unwrap();
     guard.ptys.clear();
+    for (p, (host, tcp_port, busid)) in guard.attached_usbip.drain() {
+        detach_usb_target(&host, tcp_port, &busid, Some(&p));
+    }
     for (_, share) in guard.shares.drain() {
         if let LocalShare::UsbIp(busid) = share {
             unbind_usb_device(&busid);

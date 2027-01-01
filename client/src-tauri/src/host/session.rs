@@ -750,8 +750,76 @@ impl Desktop {
             });
         }
         other => {
+            let write_notice = match &other {
+                airhand_proto::remote::FsReq::Write {
+                    path,
+                    offset: 0,
+                    truncate: true,
+                    ..
+                } => Some(path.clone()),
+                _ => None,
+            };
             tokio::task::spawn_blocking(move || {
                 let resp = fs::handle_fs(other);
+                if let (Some(path), airhand_proto::remote::FsResp::Ok { .. }) =
+                    (write_notice, &resp)
+                {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    #[cfg(windows)]
+                    if crate::winsvc::is_agent() {
+                        crate::winsvc::clip::notify_fs_received(
+                            path,
+                            size,
+                            String::new(),
+                        );
+                    } else {
+                        let title = std::path::Path::new(&path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        let kind = if crate::drop_sink::is_supported_image_name(&title) {
+                            crate::drop_sink::DropKind::Image
+                        } else {
+                            crate::drop_sink::DropKind::File
+                        };
+                        crate::drop_sink::record_transfer(
+                            kind,
+                            false,
+                            title,
+                            String::new(),
+                            Some(std::path::PathBuf::from(&path)),
+                            Some(size),
+                            None,
+                            Some(path),
+                            None,
+                        );
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let title = std::path::Path::new(&path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        let kind = if crate::drop_sink::is_supported_image_name(&title) {
+                            crate::drop_sink::DropKind::Image
+                        } else {
+                            crate::drop_sink::DropKind::File
+                        };
+                        crate::drop_sink::record_transfer(
+                            kind,
+                            false,
+                            title,
+                            String::new(),
+                            Some(std::path::PathBuf::from(&path)),
+                            Some(size),
+                            None,
+                            Some(path),
+                            None,
+                        );
+                    }
+                }
                 let _ = out.send(&HostMsg::Fs { req_id, resp });
             });
         }

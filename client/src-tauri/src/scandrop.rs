@@ -158,6 +158,7 @@ pub struct ScanDropSnapshot {
     pub scandrop_hotkey: String,
     pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
+    pub drop_auto_accept: bool,
     pub room_id: String,
     pub account_room: bool,
     pub relay_allowed: Option<bool>,
@@ -178,6 +179,19 @@ pub struct ScanDropSnapshot {
     pub auto_send_on_join: bool,
     pub records: Vec<crate::drop_sink::DropRecord>,
     pub incoming_transfers: Vec<IncomingTransferSummary>,
+    pub active_transfers: Vec<ActiveTransferSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTransferSummary {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub transferred_bytes: u64,
+    pub outgoing: bool,
+    pub peer_name: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,6 +254,33 @@ struct PendingRemoteDrop {
     summary: IncomingTransferSummary,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+struct PendingServiceDrop {
+    summary: IncomingTransferSummary,
+    decide: Box<dyn FnOnce(bool) + Send>,
+}
+
+static LAST_PROGRESS_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn emit_progress_throttled() {
+    let now = now_epoch_ms();
+    let prev = LAST_PROGRESS_EMIT_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) >= 250
+        && LAST_PROGRESS_EMIT_MS
+            .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
+        emit_snapshot();
+    }
+}
+
 struct RoomState {
     account_owner: Option<String>,
     relay_allowed: Option<bool>,
@@ -291,6 +332,32 @@ fn pending_remote_drops() -> &'static Mutex<HashMap<String, PendingRemoteDrop>> 
     MAP.get_or_init(Mutex::default)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pending_service_drops() -> &'static Mutex<HashMap<String, PendingServiceDrop>> {
+    static MAP: OnceLock<Mutex<HashMap<String, PendingServiceDrop>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+fn active_transfer_summaries() -> Vec<ActiveTransferSummary> {
+    let mut out: Vec<ActiveTransferSummary> = incoming_transfers()
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|tr| tr.accepted && !tr.ended)
+        .map(|tr| ActiveTransferSummary {
+            id: format!("scandrop:{}", tr.id),
+            name: tr.name.clone(),
+            size: tr.size,
+            transferred_bytes: tr.received_bytes,
+            outgoing: false,
+            peer_name: tr.sender_name.clone(),
+            source: "scandrop".into(),
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
 fn incoming_transfer_summaries() -> Vec<IncomingTransferSummary> {
     let mut summaries: Vec<_> = incoming_transfers()
         .lock()
@@ -315,11 +382,58 @@ fn incoming_transfer_summaries() -> Vec<IncomingTransferSummary> {
             .values()
             .map(|pending| pending.summary.clone()),
     );
+    summaries.extend(
+        pending_service_drops()
+            .lock()
+            .unwrap()
+            .values()
+            .map(|pending| pending.summary.clone()),
+    );
     summaries.sort_by(|a, b| a.id.cmp(&b.id));
     summaries
 }
 
-/// Queue a remote-session file drop for explicit desktop acceptance.
+/// Queue a Windows service `PlaceDrop` offer: auto-accept directly when `drop_auto_accept`
+/// is enabled; otherwise surface inline inside the transfer list without popping up a dialog.
+#[cfg(windows)]
+pub fn queue_service_drop(
+    key: u64,
+    files: Vec<IncomingFileSummary>,
+    sender_name: String,
+    decide: Box<dyn FnOnce(bool) + Send>,
+) {
+    if files.is_empty() {
+        decide(false);
+        return;
+    }
+    if crate::config::drop_settings().drop_auto_accept {
+        decide(true);
+        notify_records_changed();
+        return;
+    }
+    let total_size = files.iter().map(|f| f.size).sum();
+    let id = format!("svc:{key}");
+    pending_service_drops().lock().unwrap().insert(
+        id.clone(),
+        PendingServiceDrop {
+            summary: IncomingTransferSummary {
+                id,
+                source: "remoteSession".into(),
+                sender_name,
+                files,
+                total_size,
+            },
+            decide,
+        },
+    );
+    notify_records_changed();
+    if let Some(app) = app_handle() {
+        let _ = app.emit_to("main", "scandrop-offer-available", ());
+    }
+}
+
+/// Queue a remote-session file drop: auto-accept when `drop_auto_accept` is true,
+/// otherwise expose inline confirmation in the transfer list (no popup window).
 pub fn queue_remote_drop(
     offer: airhand_link::files::RemoteOffer,
     mut hint: airhand_proto::files::DropHint,
@@ -338,8 +452,14 @@ pub fn queue_remote_drop(
         offer.ready();
         return;
     }
-    let total_size = files.iter().map(|file| file.size).sum();
     hint.auto_paste = false;
+    if crate::config::drop_settings().drop_auto_accept {
+        offer.ready();
+        crate::drop_sink::ingest_remote_offer(offer, hint);
+        notify_records_changed();
+        return;
+    }
+    let total_size = files.iter().map(|file| file.size).sum();
     pending_remote_drops().lock().unwrap().insert(
         id.clone(),
         PendingRemoteDrop {
@@ -356,11 +476,21 @@ pub fn queue_remote_drop(
     );
     notify_records_changed();
     if let Some(app) = app_handle() {
-        let _ = open_or_focus(&app);
+        let _ = app.emit_to("main", "scandrop-offer-available", ());
     }
 }
 
 pub fn accept_incoming_transfer(id: &str) -> Result<()> {
+    if id.starts_with("svc:") {
+        let pending = pending_service_drops()
+            .lock()
+            .unwrap()
+            .remove(id)
+            .context("incoming transfer is no longer available")?;
+        (pending.decide)(true);
+        notify_records_changed();
+        return Ok(());
+    }
     if id.starts_with("remote:") {
         let pending = pending_remote_drops()
             .lock()
@@ -419,6 +549,13 @@ pub fn accept_incoming_transfer(id: &str) -> Result<()> {
 }
 
 pub fn decline_incoming_transfer(id: &str) -> Result<()> {
+    if id.starts_with("svc:") {
+        if let Some(pending) = pending_service_drops().lock().unwrap().remove(id) {
+            (pending.decide)(false);
+        }
+        notify_records_changed();
+        return Ok(());
+    }
     if id.starts_with("remote:") {
         if let Some(pending) = pending_remote_drops().lock().unwrap().remove(id) {
             pending.offer.ready();
@@ -872,6 +1009,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
     };
     let records = crate::drop_sink::recent_records();
     let incoming_transfers = incoming_transfer_summaries();
+    let active_transfers = active_transfer_summaries();
     let (remote_peer_count, remote_peer_name) = remote_controllers_summary();
     let guard = active_room().lock().unwrap();
     if let Some(r) = guard.as_ref() {
@@ -888,6 +1026,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_hotkey: cfg.scandrop_hotkey,
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
+            drop_auto_accept: cfg.drop_auto_accept,
             room_id: r.room_id.clone(),
             account_room: r.account_owner.is_some(),
             relay_allowed: r.relay_allowed,
@@ -908,6 +1047,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             auto_send_on_join: r.auto_send_on_join,
             records,
             incoming_transfers,
+            active_transfers,
         }
     } else {
         ScanDropSnapshot {
@@ -918,6 +1058,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             scandrop_hotkey: cfg.scandrop_hotkey,
             scandrop_float_enabled: cfg.scandrop_float_enabled,
             drop_temp_days: cfg.drop_temp_days,
+            drop_auto_accept: cfg.drop_auto_accept,
             room_id: String::new(),
             account_room: false,
             relay_allowed: None,
@@ -944,6 +1085,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             auto_send_on_join: false,
             records,
             incoming_transfers,
+            active_transfers,
         }
     }
 }
@@ -2278,9 +2420,13 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
                     },
                 );
             }
-            notify_records_changed();
-            if let Some(app) = app_handle() {
-                let _ = open_or_focus(&app);
+            if crate::config::drop_settings().drop_auto_accept {
+                let _ = accept_incoming_transfer(&format!("scandrop:{tid}"));
+            } else {
+                notify_records_changed();
+                if let Some(app) = app_handle() {
+                    let _ = app.emit_to("main", "scandrop-offer-available", ());
+                }
             }
         }
         "file-end" => {
@@ -2418,6 +2564,7 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
             via_p2p,
         );
     }
+    emit_progress_throttled();
 }
 
 #[cfg(test)]
@@ -2426,6 +2573,7 @@ mod tests {
 
     #[tokio::test]
     async fn independent_recipients_receive_bytes_only_after_their_own_acceptance() {
+        crate::config::set_drop_auto_accept_runtime(false);
         let (tx, mut events) = mpsc::channel(12);
         let (control, _) = mpsc::unbounded_channel();
         let key = [21; 32];
@@ -2509,6 +2657,39 @@ mod tests {
         assert!(replies.remove("acceptor").unwrap().await.is_err());
         assert!(incoming_transfer_summaries().is_empty());
         assert!(!active_room().lock().unwrap().as_ref().unwrap().p2p_connected);
+        cleanup_room_state();
+        crate::config::set_drop_auto_accept_runtime(true);
+    }
+
+    #[test]
+    fn auto_accept_immediately_accepts_incoming_file_offer() {
+        crate::config::set_drop_auto_accept_runtime(true);
+        let (tx, _events) = mpsc::channel(8);
+        let (control, _crx) = mpsc::unbounded_channel();
+        let key = [7u8; 32];
+        let name = "auto-accept-test";
+        let room = RoomState {
+            account_owner: Some("test".into()), relay_allowed: Some(true), ws_ticket: Some("t".into()),
+            room_id: name.into(), self_client_id: Some("receiver".into()),
+            key_bytes: key, key_b64: String::new(), key_fp: String::new(), base_url: String::new(), qr_url: String::new(),
+            ws_connected: true, same_machine_peers: HashSet::new(),
+            peers: [("sender".into(), "Tablet".into())].into_iter().collect(),
+            p2p_connected: false, p2p_peer_id: None, p2p_route: None, p2p_peers: HashMap::new(),
+            status_text: String::new(), error_text: None,
+            clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
+            auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(),
+            ctrl_tx: Some(control), data_tx: Some(tx),
+            stop: Arc::new(AtomicBool::new(false)), wake: Arc::new(Notify::new()),
+        };
+        *active_room().lock().unwrap() = Some(room);
+        let meta = encrypt_payload(&key, &serde_json::to_vec(&FileMeta {
+            sender_machine: None, name: "auto.txt".into(), size: 4, mime: "text/plain".into(), total_chunks: 1,
+        }).unwrap()).unwrap();
+        handle_data_text(name, &serde_json::json!({
+            "type": "file-offer", "from": "sender", "to": "receiver", "transferId": "auto-1", "meta": meta,
+        }), false);
+        assert!(incoming_transfer_summaries().is_empty());
+        assert!(incoming_transfers().lock().unwrap().get("auto-1").is_some_and(|t| t.accepted));
         cleanup_room_state();
     }
 

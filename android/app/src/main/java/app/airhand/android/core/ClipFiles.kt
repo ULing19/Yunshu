@@ -66,6 +66,9 @@ object TransferHistory {
         /** 远控发来的延迟拉取文件 offer key（仅当次会话存活，保存落盘后清零） */
         val offerKey: Long? = null,
         val saving: Boolean = false,
+        val srcPath: String? = null,
+        val dstPath: String? = null,
+        val peerName: String? = null,
         val timestampMs: Long,
     )
 
@@ -107,6 +110,9 @@ object TransferHistory {
         mimeType: String? = null,
         sizeBytes: Long = 0L,
         offerKey: Long? = null,
+        srcPath: String? = null,
+        dstPath: String? = null,
+        peerName: String? = null,
     ): Long {
         val id = nextId.getAndIncrement()
         val entry = Record(
@@ -122,6 +128,9 @@ object TransferHistory {
             sizeBytes = sizeBytes,
             offerKey = offerKey,
             saving = false,
+            srcPath = srcPath,
+            dstPath = dstPath,
+            peerName = peerName,
             timestampMs = System.currentTimeMillis(),
         )
         _items.value = (listOf(entry) + _items.value).take(MAX_ITEMS)
@@ -195,6 +204,9 @@ object TransferHistory {
                     .put("savedUri", r.savedUri ?: JSONObject.NULL)
                     .put("mimeType", r.mimeType ?: JSONObject.NULL)
                     .put("sizeBytes", r.sizeBytes)
+                    .put("srcPath", r.srcPath ?: JSONObject.NULL)
+                    .put("dstPath", r.dstPath ?: JSONObject.NULL)
+                    .put("peerName", r.peerName ?: JSONObject.NULL)
                     .put("timestampMs", r.timestampMs),
             )
         }
@@ -224,6 +236,9 @@ object TransferHistory {
         sizeBytes = o.optLong("sizeBytes", 0L),
         offerKey = null,
         saving = false,
+        srcPath = o.optStringOrNull("srcPath"),
+        dstPath = o.optStringOrNull("dstPath"),
+        peerName = o.optStringOrNull("peerName"),
         timestampMs = o.optLong("timestampMs", 0L),
     )
 }
@@ -298,6 +313,15 @@ object ClipFiles {
     fun entry(key: Long, path: List<String>): Entry? = offers[key]?.find { it.path == path }
 
     fun hasOffer(key: Long): Boolean = offers.containsKey(key)
+
+    fun declineOffer(key: Long, recordId: Long? = null) {
+        offers.remove(key)
+        val rid = recordId ?: TransferHistory.findByOfferKey(key)?.id
+        if (rid != null) {
+            TransferHistory.remove(rid)
+            dismissIncomingBanner(rid)
+        }
+    }
 
     fun authority(context: Context) = "${context.packageName}.clipfiles"
 
@@ -375,6 +399,11 @@ object ClipFiles {
                 sizeBytes = totalBytes,
                 offerKey = key,
             )
+            val autoAccept = (context.applicationContext as? AirhandApp)?.settings?.value?.dropAutoAccept ?: true
+            if (autoAccept && isDrop) {
+                save(context, key, recordId = recordId, openAfter = false, autoSave = true)
+                return
+            }
             postIncomingBanner(recordId = recordId, title = title, offerKey = key, mimeType = mime)
             mainHandler.post {
                 Toast.makeText(

@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.1"
+        default: "0.12.2"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.1' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.2' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,23 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.2 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### UU 风格双栏双向文件互传、多向房间访问、自动接收/内联确认、持久化记录与 USB/OTG 稳定修复（Windows / macOS / Linux / Android / iOS）
+
+          - **UU 风格双栏双向文件互传 & 房间多向访问**：
+            - 桌面 / iOS 端 `文件快传` 升级为双栏对称浏览（本机或任意房间设备，支持 PC↔PC、PC↔Android、Android↔Android、iOS↔PC/Android 多向浏览与读写），含盘符与常用目录快捷入口、多选、拖拽互传、分块暂停/继续/取消与在线预览。
+            - 新增移动端被控文件系统（`crates/airhand-mobile/src/host/fs.rs`）与 Android `MANAGE_EXTERNAL_STORAGE` 授权引导，平板/横屏采用并排双栏、手机竖屏采用分段切换。
+          - **可配置自动接收 + 列表内联确认（取消独立弹窗）**：
+            - 全端新增「自动接收发来的文件」（默认开启）；关闭后移除 Windows 服务侧 `MessageBoxW`、桌面独立卡片与 Android `AlertDialog` 弹窗，直接在底部「传输列表」行内显示「同意接收 / 拒绝」按钮。
+          - **传输记录持久化与接收端补齐**：
+            - 桌面/iOS 将传输记录持久化到本地 `transfer_records.json`（最多 80 条，含大小、来源/目标路径与对端名称），并在 PC/Android 被控端经 `FsReq::Write` 接收文件以及远端资源管理器上传/下载时统一记录。
+          - **USB / OTG 重复盘符清理、热插拔自动卸载与指纹模块 USB/IP 通信修复**：
+            - 修复重插/重共享 U 盘产生多个幽灵盘符的问题：`OtgUsbBridge` 改用稳定 `/dev/bus/usb` 总线 ID、监听系统热插拔广播自动断开并停止旧桥接、强制单客户端独占；桌面端停止 `usbip-win2` 后台自动重连（`attach -x`）、移除规则时关闭在途连接并支持提权卸载与按 `(host, port, busid)` 精确清理。
+            - 基于实机抓包修复 Synaptics `06CB:00F0` 指纹识别仪 `WinUsb_ResetPipe` 触发 `CLEAR_FEATURE(ENDPOINT_HALT)` 引发的 Android xHCI DATA0/DATA1 失步与 EP0 卡死问题（仅对真正 `-EPIPE` STALL 过的端点串行下发 `CLEAR_HALT`），并将 Interrupt 端点改为 `ByteBuffer.allocateDirect` 异步零拷贝缓冲；Device/Config `GET_DESCRIPTOR` 优先命中 Android 枚举缓存加速响应。
           CHANGES
           fi
           if [ "$v" = 0.12.1 ]; then

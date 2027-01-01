@@ -1302,5 +1302,38 @@
     <string name="tunnel_no_rules">暂无活跃的端口映射或共享设备</string>
     <string name="tunnel_stop">停止</string>
     <string name="tunnel_copied">已复制到剪贴板</string>
+
+    <!-- 双栏双向文件互传与自动接收 -->
+    <string name="drop_auto_accept">自动接收发来的文件</string>
+    <string name="drop_auto_accept_desc">开启后自动直接同意并保存；关闭后在传输列表中显示「同意接收 / 拒绝」按钮，不弹独立窗口</string>
+    <string name="drop_auto_accept_short">自动接收</string>
+    <string name="dp_tab_dual_pane">双向互传</string>
+    <string name="dp_tab_qr_clip">扫码与剪贴板</string>
+    <string name="dp_local_storage">本机存储</string>
+    <string name="dp_select_device">选择设备</string>
+    <string name="dp_all_files_banner">开启「所有文件访问权限」后，可自由浏览本机与房间设备间双向互传文件</string>
+    <string name="dp_grant_access">去授权</string>
+    <string name="dp_send_to_right">发送到右侧</string>
+    <string name="dp_send_to_left">发送到左侧</string>
+    <string name="dp_send_selected">发送 (%1$d)</string>
+    <string name="dp_need_dest_path">请先在目标栏进入一个可写目录</string>
+    <string name="dp_queue_title">传输列表</string>
+    <string name="dp_pause_all">全部暂停</string>
+    <string name="dp_resume_all">全部开始</string>
+    <string name="dp_cancel_all">全部取消</string>
+    <string name="dp_clear_done">清理已完成</string>
+    <string name="dp_st_pending">等待确认</string>
+    <string name="dp_st_running">传输中</string>
+    <string name="dp_st_paused">已暂停</string>
+    <string name="dp_st_done">已完成</string>
+    <string name="dp_st_cancelled">已取消</string>
+    <string name="dp_st_failed">失败</string>
+    <string name="dp_accept">同意接收</string>
+    <string name="dp_decline">拒绝</string>
+    <string name="dp_pause">暂停</string>
+    <string name="dp_resume">继续</string>
+    <string name="dp_empty_dir">此目录为空</string>
+    <string name="dp_empty_queue">暂无传输任务或历史记录</string>
+    <string name="dp_root_dir">根目录</string>
 </resources>
 

@@ -237,6 +237,7 @@ fun TransferTab(
     var showBgTargetDialog by remember { mutableStateOf(false) }
     var explorerTarget by remember { mutableStateOf<SavedDevice?>(null) }
     var terminalTarget by remember { mutableStateOf<Pair<SavedDevice, String?>?>(null) }
+    var mainTransferView by rememberSaveable { mutableStateOf(0) } // 0=双向互传, 1=扫码与剪贴板
     var channel by remember(liveSession != null, bgEnabledAndReady, dropState.connected) {
         mutableStateOf(
             if (!dropState.connected && (liveSession != null || bgEnabledAndReady)) {
@@ -972,8 +973,38 @@ fun TransferTab(
                         .padding(horizontal = 14.dp)
                         .padding(bottom = 12.dp),
                 )
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                if (filtered.isEmpty()) {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                dropState.offers.forEach { offer ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(androidx.compose.ui.graphics.Color(0xFFF59E0B).copy(alpha = 0.10f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(offer.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${dropState.peers[offer.sender] ?: stringResource(R.string.dp_st_pending)} · ${TransferHistory.formatSize(offer.size)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(
+                            onClick = { app.scandrop.decideDownload(offer, true) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) { Text(stringResource(R.string.dp_accept), style = MaterialTheme.typography.labelSmall) }
+                        OutlinedButton(
+                            onClick = { app.scandrop.decideDownload(offer, false) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) { Text(stringResource(R.string.dp_decline), style = MaterialTheme.typography.labelSmall) }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                }
+                if (filtered.isEmpty() && dropState.offers.isEmpty()) {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -1050,7 +1081,39 @@ fun TransferTab(
             )
         }
 
-        if (isWide) {
+        // 顶栏模式切换：默认 UU 风格「双向互传」，可一键切到「扫码与剪贴板」
+        item {
+            Box(
+                Modifier
+                    .widthIn(max = if (isWide) 1360.dp else ContentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isWide) 14.dp else 16.dp)
+                    .padding(bottom = 12.dp),
+            ) {
+                YunshuSegmentedBar(
+                    items = listOf(
+                        YunshuSegment(stringResource(R.string.dp_tab_dual_pane), Icons.Outlined.FolderOpen),
+                        YunshuSegment(stringResource(R.string.dp_tab_qr_clip), Icons.Outlined.QrCode2),
+                    ),
+                    selectedIndex = mainTransferView,
+                    onSelect = { mainTransferView = it },
+                    height = 40.dp,
+                )
+            }
+        }
+
+        if (mainTransferView == 0) {
+            item {
+                DualPaneFileBrowser(
+                    devices = devices,
+                    isWide = isWide,
+                    modifier = Modifier
+                        .widthIn(max = if (isWide) 1360.dp else ContentMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = if (isWide) 14.dp else 16.dp),
+                )
+            }
+        } else if (isWide) {
             item {
                 Row(
                     Modifier
@@ -1179,15 +1242,6 @@ fun TransferTab(
         }
     }
 
-    dropState.offers.firstOrNull()?.let { offer ->
-        AlertDialog(
-            onDismissRequest = { app.scandrop.decideDownload(offer, false) },
-            title = { Text(stringResource(R.string.file_invitation)) },
-            text = { Text("${offer.name} · ${TransferHistory.formatSize(offer.size)}") },
-            confirmButton = { TextButton(onClick = { app.scandrop.decideDownload(offer, true) }) { Text(stringResource(R.string.file_accept_download)) } },
-            dismissButton = { TextButton(onClick = { app.scandrop.decideDownload(offer, false) }) { Text(stringResource(R.string.file_decline_download)) } },
-        )
-    }
     if (showRoomQr) {
         ScanDropRoomDialog { showRoomQr = false }
     }
@@ -1335,9 +1389,13 @@ fun TransferRecordCard(rec: TransferHistory.Record, grouped: Boolean = false) {
                         onClick = { ClipFiles.save(ctx, rec.offerKey!!, rec.id, openAfter = true) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
-                        Icon(Icons.Outlined.Download, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.transfer_save_and_open))
+                        Text(stringResource(R.string.dp_accept), style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = { ClipFiles.declineOffer(rec.offerKey!!, rec.id) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text(stringResource(R.string.dp_decline), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 canOpenFile -> {

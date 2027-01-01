@@ -355,13 +355,32 @@ impl Platform for Phone {
                         let _ = out.send(&HostMsg::Fs { req_id, resp });
                     });
                 }
-                _ => {
-                    let _ = self.out.send(&HostMsg::Fs {
-                        req_id,
-                        resp: airhand_proto::remote::FsResp::Err {
-                            message: "remote file explorer is only supported on desktop hosts"
-                                .into(),
-                        },
+                other => {
+                    let sh = self.shared.clone();
+                    let out = self.out.clone();
+                    let write_path = match &other {
+                        airhand_proto::remote::FsReq::Write {
+                            path,
+                            offset: 0,
+                            truncate: true,
+                            ..
+                        } => Some(path.clone()),
+                        _ => None,
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        let resp = super::fs::handle_fs(other);
+                        if let (Some(path), airhand_proto::remote::FsResp::Ok { .. }) =
+                            (write_path, &resp)
+                        {
+                            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                            sh.event(json!({
+                                "type": "fsTransfer",
+                                "direction": "in",
+                                "path": path,
+                                "size": size,
+                            }));
+                        }
+                        let _ = out.send(&HostMsg::Fs { req_id, resp });
                     });
                 }
             },

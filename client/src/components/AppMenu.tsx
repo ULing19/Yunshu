@@ -971,6 +971,7 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
     scandropHotkey: "",
     scandropFloatEnabled: false,
     dropTempDays: 7,
+    dropAutoAccept: true,
   });
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1010,6 +1011,7 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
         scandropHotkey: "",
         scandropFloatEnabled: false,
         dropTempDays: Math.max(0, Math.round(Number(form.dropTempDays) || 0)),
+        dropAutoAccept: form.dropAutoAccept !== false,
       });
       setNotice({ ok: true, text: t("drop.saved") });
     } catch (ex) {
@@ -1071,6 +1073,25 @@ export function DropSettingsTab({ compactHeader = false }: { compactHeader?: boo
             <span className="am-hint">{t("drop.urlHint")}</span>
           </label>
         )}
+
+        <div className="st-row" style={{ padding: "6px 0" }}>
+          <div className="st-row-text">
+            <div className="st-row-title">{t("drop.autoAcceptLabel")}</div>
+            <div className="st-row-desc">{t("drop.autoAcceptHint")}</div>
+          </div>
+          <input
+            type="checkbox"
+            className="switch switch-sm"
+            checked={form.dropAutoAccept !== false}
+            disabled={!loaded || saving}
+            aria-label={t("drop.autoAcceptLabel")}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setForm((p) => ({ ...p, dropAutoAccept: next }));
+              void sd.setAutoAccept?.(next);
+            }}
+          />
+        </div>
 
         <label className="sp-input-group" htmlFor={daysId}>
           <span className="am-label">{t("drop.tempDaysLabel")}</span>

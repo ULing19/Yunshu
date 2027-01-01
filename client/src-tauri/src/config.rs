@@ -216,6 +216,8 @@ pub struct Settings {
     pub scandrop_float_enabled: bool,
     /// DropSink 临时图保留天数（`drop_temp_days`，默认 7，0 表示不自动清理）
     pub drop_temp_days: u32,
+    /// 收到文件时自动直接同意并保存（`drop_auto_accept`，默认 true；关闭后在传输列表内联确认）
+    pub drop_auto_accept: bool,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -261,6 +263,7 @@ impl Default for Settings {
             scandrop_hotkey: default_scandrop_hotkey().to_string(),
             scandrop_float_enabled: true,
             drop_temp_days: 7,
+            drop_auto_accept: true,
             saved_code: None,
         }
     }
@@ -414,6 +417,9 @@ fn parse(text: &str) -> Result<Settings> {
         && let Ok(days) = u32::try_from(v)
     {
         s.drop_temp_days = days;
+    }
+    if let Some(v) = doc.get("drop_auto_accept").and_then(|v| v.as_bool()) {
+        s.drop_auto_accept = v;
     }
     if let Some(v) = doc.get("language").and_then(|v| v.as_str()) {
         s.language = Lang::from_code(v);
@@ -1650,6 +1656,7 @@ pub struct DropSettings {
     pub scandrop_hotkey: String,
     pub scandrop_float_enabled: bool,
     pub drop_temp_days: u32,
+    pub drop_auto_accept: bool,
 }
 
 fn drop_runtime() -> &'static std::sync::RwLock<DropSettings> {
@@ -1661,6 +1668,7 @@ fn drop_runtime() -> &'static std::sync::RwLock<DropSettings> {
             scandrop_hotkey: s.scandrop_hotkey.clone(),
             scandrop_float_enabled: s.scandrop_float_enabled,
             drop_temp_days: s.drop_temp_days,
+            drop_auto_accept: s.drop_auto_accept,
         })
     })
 }
@@ -1677,6 +1685,7 @@ pub fn set_drop_settings_runtime(
     scandrop_hotkey: &str,
     scandrop_float_enabled: bool,
     drop_temp_days: u32,
+    drop_auto_accept: bool,
 ) {
     let url = if LOCK_SERVERS {
         normalize_scandrop_url_default(DEFAULT_SCANDROP_URL)
@@ -1693,7 +1702,15 @@ pub fn set_drop_settings_runtime(
         scandrop_hotkey: hk,
         scandrop_float_enabled,
         drop_temp_days,
+        drop_auto_accept,
     };
+}
+
+pub fn set_drop_auto_accept_runtime(on: bool) {
+    drop_runtime()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drop_auto_accept = on;
 }
 
 pub fn save_drop_settings(
@@ -1701,6 +1718,7 @@ pub fn save_drop_settings(
     scandrop_hotkey: &str,
     scandrop_float_enabled: bool,
     drop_temp_days: u32,
+    drop_auto_accept: bool,
 ) -> Result<()> {
     let url = if LOCK_SERVERS {
         normalize_scandrop_url_default(DEFAULT_SCANDROP_URL)
@@ -1739,10 +1757,23 @@ pub fn save_drop_settings(
             toml_edit::value(i64::from(drop_temp_days)),
             drop_temp_days_note,
         );
+        put_setting(
+            doc,
+            "drop_auto_accept",
+            toml_edit::value(drop_auto_accept),
+            drop_auto_accept_note,
+        );
         Ok(())
     })?;
-    set_drop_settings_runtime(&url, &hk, scandrop_float_enabled, drop_temp_days);
+    set_drop_settings_runtime(&url, &hk, scandrop_float_enabled, drop_temp_days, drop_auto_accept);
     Ok(())
+}
+
+fn drop_auto_accept_note() -> String {
+    tr!(
+        "# 收到文件时自动直接同意并保存（默认 true；设为 false 则在传输列表内联确认，不弹窗）\n",
+        "# Automatically accept and save incoming files (default true; false shows inline buttons in the transfer list)\n"
+    )
 }
 
 fn scandrop_float_enabled_note() -> String {

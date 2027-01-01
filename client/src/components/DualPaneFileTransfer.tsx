@@ -1,0 +1,1913 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { api, type FsEntry, type FsReq, type FsResp, type FsRoot, type SavedDevice } from "../lib/api";
+import { openIosUrl, shareIosFile, writeIosClipboard } from "../lib/download";
+import { deviceOs, deviceTitle, isSameDevice } from "../lib/devices";
+import {
+  acquirePreviewQueue,
+  getDevicePreviewStatus,
+  scheduleDevicePreviews,
+  usePreviewRevision,
+} from "../lib/devicePreview";
+import { useT } from "../lib/i18n";
+import { IOS } from "../lib/ios";
+import { errorText } from "../lib/messages";
+import {
+  b64ToBytes,
+  bytesToB64,
+  detectPreviewKind,
+  fmtBytes,
+  FS_CHUNK_SIZE,
+  joinRemotePath,
+  mimeForName,
+  PREVIEW_MEDIA_MAX_BYTES,
+  PREVIEW_TEXT_MAX_BYTES,
+  RemoteToolLink,
+  targetFromDevice,
+  type PreviewKind,
+  type RemoteTarget,
+} from "../lib/remoteTools";
+import { useRemoteDevices, useStore } from "../lib/store";
+import {
+  IconArrowRight,
+  IconCheck,
+  IconClose,
+  IconCopy,
+  IconDrop,
+  IconExternal,
+  IconEye,
+  IconFileText,
+  IconFolder,
+  IconPencil,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconTerminal,
+} from "./Icons";
+import { RemoteTerminalModal } from "./RemoteTerminalModal";
+
+export interface IncomingOfferItem {
+  id: string;
+  source?: string;
+  senderName: string;
+  files: { name: string; size: number }[];
+  totalSize: number;
+}
+
+export interface ActiveBridgeTransfer {
+  id: string;
+  name: string;
+  size: number;
+  transferredBytes: number;
+  outgoing: boolean;
+  peerName: string;
+  source: string;
+}
+
+export interface DropHistoryRecord {
+  id: number;
+  kind: "url" | "text" | "image" | "file" | "dangerous";
+  title: string;
+  preview: string;
+  path?: string | null;
+  url?: string | null;
+  dangerous: boolean;
+  outgoing?: boolean;
+  timestampMs: number;
+  sizeBytes?: number | null;
+  srcPath?: string | null;
+  dstPath?: string | null;
+  peerName?: string | null;
+}
+
+interface EndpointOption {
+  id: string; // "local" or device code
+  label: string;
+  sub: string;
+  osKind: "win" | "mac" | "linux" | "android" | "ios" | "local";
+  online: boolean;
+  locked: boolean;
+  live: boolean;
+  device?: SavedDevice;
+}
+
+interface FsAdapter {
+  id: string;
+  label: string;
+  call(req: FsReq): Promise<FsResp>;
+  dispose(): void;
+}
+
+interface TransferTask {
+  id: string;
+  name: string;
+  isDir: boolean;
+  srcId: string;
+  srcLabel: string;
+  srcPath: string;
+  srcSep: string;
+  dstId: string;
+  dstLabel: string;
+  dstDir: string;
+  dstPath: string;
+  dstSep: string;
+  localFile?: File;
+  totalBytes: number;
+  transferredBytes: number;
+  speedBps: number;
+  status: "queued" | "running" | "paused" | "done" | "cancelled" | "failed";
+  error?: string;
+  offset: number;
+  targetPane: "left" | "right";
+}
+
+interface PreviewState {
+  adapter: FsAdapter;
+  entry: FsEntry;
+  kind: Exclude<PreviewKind, null>;
+  loading: boolean;
+  text?: string;
+  truncated?: boolean;
+  blobUrl?: string;
+  error?: string;
+}
+
+function fmtTime(ms?: number | null): string {
+  if (!ms || ms <= 0) return "—";
+  try {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch {
+    return "—";
+  }
+}
+
+function fileExtLabel(name: string, fallback: string): string {
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toLowerCase();
+  return fallback;
+}
+
+function osShortBadge(kind: EndpointOption["osKind"]): string {
+  switch (kind) {
+    case "win": return "Win";
+    case "mac": return "Mac";
+    case "linux": return "Linux";
+    case "android": return "Android";
+    case "ios": return "iOS";
+    default: return "PC";
+  }
+}
+
+function createLocalAdapter(label: string): FsAdapter {
+  return {
+    id: "local",
+    label,
+    call: async (req) => {
+      if (!api.localFsCall) {
+        return { kind: "err", message: "local filesystem unavailable" };
+      }
+      return await api.localFsCall(req);
+    },
+    dispose: () => {},
+  };
+}
+
+async function createRemoteAdapter(device: SavedDevice): Promise<FsAdapter> {
+  const target = targetFromDevice(device);
+  const link = new RemoteToolLink();
+  await link.connect(target);
+  return {
+    id: device.code,
+    label: deviceTitle(device),
+    call: (req) => link.fsCall(req),
+    dispose: () => link.dispose(),
+  };
+}
+
+function rootDisplayLabel(r: FsRoot, t: ReturnType<typeof useT>): string {
+  switch (r.label) {
+    case "Desktop": return t("explorer.rootDesktop");
+    case "Downloads": return t("explorer.rootDownloads");
+    case "Documents": return t("explorer.rootDocuments");
+    case "Pictures": return t("dp.rootPictures");
+    case "Videos": return t("dp.rootVideos");
+    case "Music": return t("dp.rootMusic");
+    case "Movies": return t("dp.rootMovies");
+    case "DCIM": return t("dp.rootDcim");
+    case "Home": return t("explorer.rootHome");
+    case "内部存储": return t("dp.rootStorage");
+    default: return r.label;
+  }
+}
+
+const USE_NATIVE_OS_DROP = api.kind === "desktop" && !IOS && !/Android/i.test(navigator.userAgent);
+
+function PaneView({
+  side,
+  endpoints,
+  selectedId,
+  onSelectId,
+  adapter,
+  cwd,
+  sep,
+  roots,
+  entries,
+  loading,
+  error,
+  selectedPaths,
+  onChangeSelected,
+  onNavigate,
+  onRefresh,
+  onCreateFolder,
+  onRename,
+  onDelete,
+  onPreview,
+  onSendSelected,
+  onDropFromOtherPane,
+  onUploadLocalFiles,
+  onOpenTerminal,
+  canSend,
+  refreshTick,
+}: {
+  side: "left" | "right";
+  endpoints: EndpointOption[];
+  selectedId: string;
+  onSelectId: (id: string) => void;
+  adapter: FsAdapter | null;
+  cwd: string;
+  sep: string;
+  roots: FsRoot[];
+  entries: FsEntry[];
+  loading: boolean;
+  error: string | null;
+  selectedPaths: Set<string>;
+  onChangeSelected: (next: Set<string>) => void;
+  onNavigate: (path: string) => void;
+  onRefresh: () => void;
+  onCreateFolder: (name: string) => Promise<void>;
+  onRename: (entry: FsEntry, nextName: string) => Promise<void>;
+  onDelete: (entry: FsEntry) => Promise<void>;
+  onPreview: (entry: FsEntry) => void;
+  onSendSelected: () => void;
+  onDropFromOtherPane: () => void;
+  onUploadLocalFiles: (files: File[]) => void;
+  onOpenTerminal?: () => void;
+  canSend: boolean;
+  refreshTick: number;
+}) {
+  const t = useT();
+  const [filter, setFilter] = useState("");
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState(cwd);
+  const [dragOver, setDragOver] = useState(false);
+  const [dialog, setDialog] = useState<
+    | { kind: "mkdir"; value: string }
+    | { kind: "rename"; entry: FsEntry; value: string }
+    | { kind: "delete"; entry: FsEntry }
+    | null
+  >(null);
+  const lastClickedIdx = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPathDraft(cwd);
+  }, [cwd, refreshTick]);
+
+  const currentEp = endpoints.find((e) => e.id === selectedId);
+  const isRoot = cwd === "";
+
+  // At root, show both drives and shortcuts in UU Remote's clean unified table.
+  const rows = useMemo(() => {
+    if (isRoot && roots.length > 0) {
+      const q = filter.trim().toLowerCase();
+      return roots
+        .map((r) => ({
+          entry: {
+            name: rootDisplayLabel(r, t),
+            path: r.path,
+            isDir: true,
+            size: 0,
+            mtime: null,
+          } as FsEntry,
+          kind: r.kind,
+        }))
+        .filter((item) => !q || item.entry.name.toLowerCase().includes(q));
+    }
+    const q = filter.trim().toLowerCase();
+    return entries
+      .filter((e) => !q || e.name.toLowerCase().includes(q))
+      .map((entry) => ({ entry, kind: entry.isDir ? "folder" : "file" }));
+  }, [isRoot, roots, entries, filter, t]);
+
+  const selectableEntries = rows.filter((r) => !isRoot || r.kind !== "drive").map((r) => r.entry);
+  const allChecked =
+    selectableEntries.length > 0 && selectableEntries.every((e) => selectedPaths.has(e.path));
+
+  const goParent = () => {
+    if (!cwd) return;
+    if (sep === "\\") {
+      const clean = cwd.replace(/[\\/]+$/, "");
+      if (/^[A-Za-z]:$/.test(clean)) {
+        onNavigate("");
+        return;
+      }
+      const idx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+      if (idx <= 2) {
+        onNavigate(`${clean.slice(0, 2)}\\`);
+      } else {
+        onNavigate(clean.slice(0, idx));
+      }
+    } else {
+      const clean = cwd.replace(/\/+$/, "");
+      if (!clean || clean === "/" || clean === "/storage/emulated/0") {
+        onNavigate("");
+        return;
+      }
+      const idx = clean.lastIndexOf("/");
+      onNavigate(idx <= 0 ? "" : clean.slice(0, idx));
+    }
+  };
+
+  const toggleOne = (entry: FsEntry, idx: number, shift: boolean) => {
+    const next = new Set(selectedPaths);
+    if (shift && lastClickedIdx.current !== null) {
+      const lo = Math.min(lastClickedIdx.current, idx);
+      const hi = Math.max(lastClickedIdx.current, idx);
+      for (let i = lo; i <= hi; i++) {
+        const row = rows[i];
+        if (row && (!isRoot || row.kind !== "drive")) next.add(row.entry.path);
+      }
+    } else {
+      if (next.has(entry.path)) next.delete(entry.path);
+      else next.add(entry.path);
+    }
+    lastClickedIdx.current = idx;
+    onChangeSelected(next);
+  };
+
+  const submitDialog = async () => {
+    if (!dialog) return;
+    const d = dialog;
+    setDialog(null);
+    if (d.kind === "mkdir" && d.value.trim()) {
+      await onCreateFolder(d.value.trim());
+    } else if (d.kind === "rename" && d.value.trim() && d.value.trim() !== d.entry.name) {
+      await onRename(d.entry, d.value.trim());
+    } else if (d.kind === "delete") {
+      await onDelete(d.entry);
+    }
+  };
+
+  const isPermErr = !!error && error.includes("PERMISSION_REQUIRED");
+  const isDesktopRemote = !!currentEp && currentEp.id !== "local" && currentEp.osKind !== "android" && currentEp.osKind !== "ios";
+
+  return (
+    <section
+      className={`dp2-pane ${dragOver ? "drag-over" : ""}`}
+      data-pane-side={side}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragOver(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const from = e.dataTransfer.getData("application/x-yunshu-pane");
+        if (from && from !== side) {
+          onDropFromOtherPane();
+          return;
+        }
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0 && adapter && !isRoot) {
+          onUploadLocalFiles(files);
+        }
+      }}
+    >
+      {/* Pane Header: Device Selector + Quick Toolbar */}
+      <div className="dp2-pane-head">
+        <div className="dp2-device-pick">
+          <span
+            className={`dp2-status-dot ${
+              currentEp?.id === "local" || currentEp?.online
+                ? "on"
+                : currentEp?.locked
+                  ? "lock"
+                  : ""
+            }`}
+          />
+          <select
+            className="dp2-device-select"
+            value={selectedId}
+            aria-label={t("dp.selectDevice")}
+            onChange={(e) => onSelectId(e.target.value)}
+          >
+            {endpoints.map((ep) => (
+              <option key={ep.id} value={ep.id}>
+                [{osShortBadge(ep.osKind)}] {ep.label}
+                {ep.id !== "local"
+                  ? ep.live
+                    ? ` · ${t("dp.online")}`
+                    : ep.online
+                      ? ` · ${t("dp.online")}`
+                      : ep.locked
+                        ? ` · ${t("dp.locked")}`
+                        : ` · ${t("dp.offline")}`
+                  : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="dp2-pane-tools">
+          <button
+            type="button"
+            className="icon-btn dp2-tool-btn"
+            title={t("explorer.up")}
+            disabled={!adapter || isRoot}
+            onClick={goParent}
+          >
+            <span style={{ fontSize: 13, lineHeight: 1 }}>↑</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn dp2-tool-btn"
+            title={t("dp.thisPc")}
+            disabled={!adapter}
+            onClick={() => onNavigate("")}
+          >
+            <IconFolder size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn dp2-tool-btn"
+            title={t("dp.refresh")}
+            disabled={!selectedId}
+            onClick={onRefresh}
+          >
+            <IconRefresh size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn dp2-tool-btn"
+            title={t("explorer.mkdir")}
+            disabled={!adapter || isRoot}
+            onClick={() => setDialog({ kind: "mkdir", value: "" })}
+          >
+            <IconPlus size={13} />
+          </button>
+          {isDesktopRemote && onOpenTerminal && (
+            <button
+              type="button"
+              className="icon-btn dp2-tool-btn"
+              title={t("terminal.title")}
+              onClick={onOpenTerminal}
+            >
+              <IconTerminal size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Path Bar + Inline Filter */}
+      <div className="dp2-path-row">
+        {editingPath ? (
+          <form
+            className="dp2-path-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setEditingPath(false);
+              onNavigate(pathDraft.trim());
+            }}
+          >
+            <input
+              autoFocus
+              className="sp-input dp2-path-input mono"
+              value={pathDraft}
+              onChange={(e) => setPathDraft(e.target.value)}
+              onBlur={() => setEditingPath(false)}
+              placeholder={t("explorer.pathPlaceholder")}
+            />
+          </form>
+        ) : (
+          <button
+            type="button"
+            className="dp2-path-display"
+            title={cwd || t("dp.thisPc")}
+            onClick={() => setEditingPath(true)}
+          >
+            <span className="ellipsis mono">{cwd || t("dp.thisPc")}</span>
+          </button>
+        )}
+        <div className="dp2-filter-box">
+          <IconSearch size={12} />
+          <input
+            className="dp2-filter-input"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder={t("dp.filterPlaceholder")}
+          />
+        </div>
+      </div>
+
+      {/* UU Table */}
+      <div className="dp2-table-wrap">
+        {!selectedId ? (
+          <div className="dp2-empty muted small">{t("dp.notConnected")}</div>
+        ) : loading && rows.length === 0 ? (
+          <div className="dp2-empty muted small">{t("dp.connecting")}</div>
+        ) : error ? (
+          <div className="dp2-empty dp2-err-box">
+            <span className="small">{isPermErr ? t("dp.permissionHint") : error}</span>
+            <button type="button" className="btn btn-sm" onClick={onRefresh}>
+              <IconRefresh size={12} /> {t("dp.refresh")}
+            </button>
+          </div>
+        ) : (
+          <table className="dp2-table">
+            <thead>
+              <tr>
+                <th className="dp2-col-chk">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    disabled={selectableEntries.length === 0}
+                    onChange={() => {
+                      if (allChecked) onChangeSelected(new Set());
+                      else onChangeSelected(new Set(selectableEntries.map((e) => e.path)));
+                    }}
+                  />
+                </th>
+                <th className="dp2-col-name">{t("dp.colName")}</th>
+                <th className="dp2-col-mtime">{t("dp.colModified")}</th>
+                <th className="dp2-col-type">{t("dp.colType")}</th>
+                <th className="dp2-col-size">{t("dp.colSize")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="dp2-empty-cell muted small">
+                    {t("explorer.empty")}
+                  </td>
+                </tr>
+              ) : (
+                rows.map(({ entry, kind }, idx) => {
+                  const checked = selectedPaths.has(entry.path);
+                  const canSelect = !isRoot || kind !== "drive";
+                  const typeText =
+                    kind === "drive"
+                      ? t("dp.typeDrive")
+                      : entry.isDir
+                        ? t("dp.typeFolder")
+                        : fileExtLabel(entry.name, t("dp.typeFile"));
+                  return (
+                    <tr
+                      key={`${kind}:${entry.path}`}
+                      className={`dp2-row ${checked ? "selected" : ""}`}
+                      draggable={canSelect}
+                      onDragStart={(e) => {
+                        if (!selectedPaths.has(entry.path)) {
+                          onChangeSelected(new Set([entry.path]));
+                        }
+                        e.dataTransfer.setData("application/x-yunshu-pane", side);
+                        e.dataTransfer.effectAllowed = "copy";
+                      }}
+                      onClick={(e) => {
+                        if (!canSelect) return;
+                        if ((e.target as HTMLElement).closest("input,button")) return;
+                        toggleOne(entry, idx, e.shiftKey);
+                      }}
+                      onDoubleClick={() => {
+                        if (entry.isDir) onNavigate(entry.path);
+                        else onPreview(entry);
+                      }}
+                    >
+                      <td className="dp2-col-chk">
+                        {canSelect ? (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              toggleOne(entry, idx, (e.nativeEvent as MouseEvent).shiftKey)
+                            }
+                          />
+                        ) : null}
+                      </td>
+                      <td className="dp2-col-name">
+                        <div className="dp2-name-cell">
+                          <span className={`dp2-row-icon ${kind}`}>
+                            {entry.isDir ? <IconFolder size={14} /> : <IconFileText size={14} />}
+                          </span>
+                          <span className="ellipsis" title={entry.name}>{entry.name}</span>
+                          {!isRoot && (
+                            <span className="dp2-row-ops">
+                              {!entry.isDir && detectPreviewKind(entry.name) && (
+                                <button
+                                  type="button"
+                                  className="dp2-mini-op"
+                                  title={t("explorer.preview")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onPreview(entry);
+                                  }}
+                                >
+                                  <IconEye size={11} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="dp2-mini-op"
+                                title={t("dp.rename")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDialog({ kind: "rename", entry, value: entry.name });
+                                }}
+                              >
+                                <IconPencil size={11} />
+                              </button>
+                              <button
+                                type="button"
+                                className="dp2-mini-op danger"
+                                title={t("explorer.delete")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDialog({ kind: "delete", entry });
+                                }}
+                              >
+                                <IconClose size={11} />
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="dp2-col-mtime mono">{fmtTime(entry.mtime)}</td>
+                      <td className="dp2-col-type">{typeText}</td>
+                      <td className="dp2-col-size mono">
+                        {entry.isDir ? "—" : fmtBytes(entry.size)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
+        {dragOver && <div className="dp2-drop-overlay">{t("dp.dropHere")}</div>}
+      </div>
+
+      {/* Pane Footer Action Strip */}
+      <div className="dp2-pane-foot">
+        <span className="small muted">
+          {selectedPaths.size > 0
+            ? t("dp.selectedCount", { count: selectedPaths.size })
+            : t("explorer.count", { count: rows.length })}
+        </span>
+        <div className="dp2-pane-foot-btns">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              e.target.value = "";
+              if (files.length > 0) onUploadLocalFiles(files);
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!adapter || isRoot}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <IconDrop size={12} />
+            <span>{t("dp.chooseLocal")}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={!canSend || selectedPaths.size === 0}
+            onClick={onSendSelected}
+          >
+            {side === "left" ? (
+              <>
+                <span>{t("dp.sendToRight")}</span>
+                <IconArrowRight size={12} />
+              </>
+            ) : (
+              <>
+                <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
+                  <IconArrowRight size={12} />
+                </span>
+                <span>{t("dp.sendToLeft")}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {dialog && (
+        <div className="modal-backdrop" style={{ zIndex: 1300 }} onPointerDown={(e) => e.target === e.currentTarget && setDialog(null)}>
+          <div className="modal confirm-modal" style={{ maxWidth: 360 }}>
+            <div className="modal-head">
+              <strong>
+                {dialog.kind === "mkdir"
+                  ? t("explorer.mkdir")
+                  : dialog.kind === "rename"
+                    ? t("dp.rename")
+                    : t("explorer.delete")}
+              </strong>
+              <button type="button" className="icon-btn" onClick={() => setDialog(null)}>
+                <IconClose size={14} />
+              </button>
+            </div>
+            <div className="modal-body">
+              {dialog.kind === "delete" ? (
+                <p className="small">{t("explorer.deleteConfirm", { name: dialog.entry.name })}</p>
+              ) : (
+                <input
+                  autoFocus
+                  className="sp-input"
+                  value={dialog.value}
+                  placeholder={dialog.kind === "mkdir" ? t("explorer.mkdirPrompt") : t("explorer.renamePrompt")}
+                  onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void submitDialog();
+                  }}
+                />
+              )}
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn btn-sm" onClick={() => setDialog(null)}>
+                {t("dp.cancel")}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${dialog.kind === "delete" ? "btn-danger" : "btn-primary"}`}
+                onClick={() => void submitDialog()}
+              >
+                <IconCheck size={12} /> {dialog.kind === "delete" ? t("explorer.delete") : t("drop.save")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function DualPaneFileTransfer({
+  incomingOffers,
+  activeBridgeTransfers,
+  records,
+  autoAccept,
+  onToggleAutoAccept,
+  onDecideOffer,
+  onClearRecords,
+  onRemoveRecord,
+  onCopyRecord,
+  onNotify,
+}: {
+  incomingOffers: IncomingOfferItem[];
+  activeBridgeTransfers: ActiveBridgeTransfer[];
+  records: DropHistoryRecord[];
+  autoAccept: boolean;
+  onToggleAutoAccept: (on: boolean) => void;
+  onDecideOffer: (id: string, accept: boolean) => void;
+  onClearRecords: () => void;
+  onRemoveRecord: (id: number) => void;
+  onCopyRecord: (rec: DropHistoryRecord) => void;
+  onNotify: (msg: string) => void;
+}) {
+  const t = useT();
+  const remoteDevices = useRemoteDevices();
+  const sessions = useStore((s) => s.sessions);
+  const online = useStore((s) => s.server.state === "connected");
+  const accountLoggedIn = useStore((s) => !!s.account?.loggedIn);
+  const previewRev = usePreviewRevision();
+  const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [queueFilter, setQueueFilter] = useState<"all" | "active" | "done">("all");
+  const [mobilePane, setMobilePane] = useState<"left" | "right">("left");
+
+  const candSig = remoteDevices.map((d) => `${d.code}:${d.hostKey ?? ""}`).join("|");
+  useEffect(() => {
+    if (remoteDevices.length === 0) return;
+    const release = acquirePreviewQueue();
+    scheduleDevicePreviews(remoteDevices, false);
+    return release;
+  }, [candSig, online, accountLoggedIn]);
+
+  // Include ALL room devices (Windows, macOS, Linux, Android, iOS) — never hide mobile peers!
+  const endpoints = useMemo<EndpointOption[]>(() => {
+    void previewRev;
+    const out: EndpointOption[] = [
+      {
+        id: "local",
+        label: t("dp.localDevice"),
+        sub: IOS ? "iOS" : "Local",
+        osKind: IOS ? "ios" : "local",
+        online: true,
+        locked: false,
+        live: true,
+      },
+    ];
+    const dedup: SavedDevice[] = [];
+    for (const d of remoteDevices) {
+      if (dedup.some((x) => isSameDevice(x, d))) continue;
+      dedup.push(d);
+    }
+    for (const d of dedup) {
+      const live = sessions.some((s) => s.state === "live" && isSameDevice(s, d));
+      const st = getDevicePreviewStatus(d);
+      const osRaw = deviceOs(d.os);
+      const osKind: EndpointOption["osKind"] =
+        osRaw === "win" || osRaw === "mac" || osRaw === "android" || osRaw === "ios"
+          ? osRaw
+          : "linux";
+      out.push({
+        id: d.code,
+        label: deviceTitle(d),
+        sub: d.os || d.code,
+        osKind,
+        online: live || st === "online",
+        locked: st === "locked",
+        live,
+        device: d,
+      });
+    }
+    // Sort online/live peers first
+    return [
+      out[0],
+      ...out.slice(1).sort((a, b) => Number(b.live || b.online) - Number(a.live || a.online)),
+    ];
+  }, [remoteDevices, sessions, previewRev, t]);
+
+  const [leftId, setLeftId] = useState("local");
+  const [rightId, setRightId] = useState("");
+
+  useEffect(() => {
+    if (rightId && endpoints.some((e) => e.id === rightId)) return;
+    const firstPeer = endpoints.find((e) => e.id !== "local" && (e.live || e.online)) ?? endpoints.find((e) => e.id !== "local");
+    if (firstPeer) setRightId(firstPeer.id);
+  }, [endpoints, rightId]);
+
+  const adaptersRef = useRef<Map<string, FsAdapter>>(new Map());
+  const localAdapter = useMemo(() => createLocalAdapter(t("dp.localDevice")), [t]);
+
+  const ensureAdapter = useCallback(
+    async (id: string): Promise<FsAdapter> => {
+      if (id === "local") return localAdapter;
+      const existing = adaptersRef.current.get(id);
+      if (existing) return existing;
+      const ep = endpoints.find((e) => e.id === id);
+      if (!ep?.device) throw new Error("device not found");
+      const created = await createRemoteAdapter(ep.device);
+      adaptersRef.current.set(id, created);
+      return created;
+    },
+    [endpoints, localAdapter],
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const a of adaptersRef.current.values()) a.dispose();
+      adaptersRef.current.clear();
+    };
+  }, []);
+
+  // Pane states
+  const [leftState, setLeftState] = useState({
+    adapter: null as FsAdapter | null,
+    cwd: "",
+    sep: "\\",
+    roots: [] as FsRoot[],
+    entries: [] as FsEntry[],
+    loading: false,
+    error: null as string | null,
+    selected: new Set<string>(),
+    tick: 0,
+  });
+  const [rightState, setRightState] = useState({
+    adapter: null as FsAdapter | null,
+    cwd: "",
+    sep: "/",
+    roots: [] as FsRoot[],
+    entries: [] as FsEntry[],
+    loading: false,
+    error: null as string | null,
+    selected: new Set<string>(),
+    tick: 0,
+  });
+
+  const loadPaneDir = useCallback(async (side: "left" | "right", adapter: FsAdapter, path: string) => {
+    const setter = side === "left" ? setLeftState : setRightState;
+    setter((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const resp = await adapter.call({ op: "list", path });
+      if (resp.kind === "err") {
+        setter((prev) => ({ ...prev, loading: false, error: resp.message, selected: new Set() }));
+      } else if (resp.kind === "listing") {
+        setter((prev) => ({
+          ...prev,
+          cwd: resp.path,
+          entries: resp.entries,
+          loading: false,
+          error: null,
+          selected: new Set(),
+          tick: prev.tick + 1,
+        }));
+      }
+    } catch (e) {
+      setter((prev) => ({ ...prev, loading: false, error: errorText(e) }));
+    }
+  }, []);
+
+  const initPane = useCallback(
+    async (side: "left" | "right", id: string, forceReconnect = false) => {
+      const setter = side === "left" ? setLeftState : setRightState;
+      if (!id) {
+        setter((prev) => ({ ...prev, adapter: null, cwd: "", roots: [], entries: [], loading: false, error: null, selected: new Set() }));
+        return;
+      }
+      if (forceReconnect && id !== "local") {
+        adaptersRef.current.get(id)?.dispose();
+        adaptersRef.current.delete(id);
+      }
+      setter((prev) => ({ ...prev, loading: true, error: null, entries: [], roots: [], cwd: "", selected: new Set() }));
+      try {
+        const adapter = await ensureAdapter(id);
+        const r = await adapter.call({ op: "roots" });
+        if (r.kind === "roots") {
+          setter((prev) => ({ ...prev, adapter, roots: r.roots, sep: r.sep || "/" }));
+          // Start at root ("") so drives & shortcuts are immediately visible like UU Remote
+          await loadPaneDir(side, adapter, "");
+        } else if (r.kind === "err") {
+          setter((prev) => ({ ...prev, adapter, loading: false, error: r.message }));
+        }
+      } catch (e) {
+        setter((prev) => ({ ...prev, loading: false, error: errorText(e) }));
+      }
+    },
+    [ensureAdapter, loadPaneDir],
+  );
+
+  useEffect(() => {
+    void initPane("left", leftId);
+  }, [leftId]);
+
+  useEffect(() => {
+    void initPane("right", rightId);
+  }, [rightId]);
+
+  // ── Chunked Transfer Queue Engine (supports Pause / Resume / Cancel / Folder Recursion) ──
+  const [tasks, setTasks] = useState<TransferTask[]>([]);
+  const tasksRef = useRef<TransferTask[]>([]);
+  tasksRef.current = tasks;
+  const controlFlagsRef = useRef<Map<string, { paused: boolean; cancelled: boolean }>>(new Map());
+  const workerRunningRef = useRef(false);
+
+  const patchTask = useCallback((id: string, patch: Partial<TransferTask>) => {
+    setTasks((prev) => prev.map((tk) => (tk.id === id ? { ...tk, ...patch } : tk)));
+  }, []);
+
+  const expandAndRunTask = useCallback(
+    async (task: TransferTask) => {
+      const flags = controlFlagsRef.current.get(task.id) ?? { paused: false, cancelled: false };
+      controlFlagsRef.current.set(task.id, flags);
+      if (flags.cancelled) {
+        patchTask(task.id, { status: "cancelled" });
+        return;
+      }
+      if (flags.paused) {
+        patchTask(task.id, { status: "paused" });
+        return;
+      }
+
+      patchTask(task.id, { status: "running", error: undefined });
+      const dstAdapter = await ensureAdapter(task.dstId);
+
+      // Browser File upload path
+      if (task.localFile) {
+        const f = task.localFile;
+        const total = f.size;
+        let offset = task.offset;
+        const tStart = performance.now();
+        let bytesSinceStart = 0;
+        try {
+          if (total === 0) {
+            const w = await dstAdapter.call({ op: "write", path: task.dstPath, offset: 0, data: "", truncate: true });
+            if (w.kind === "err") throw new Error(w.message);
+          } else {
+            while (offset < total) {
+              if (flags.cancelled) {
+                await dstAdapter.call({ op: "delete", path: task.dstPath }).catch(() => {});
+                patchTask(task.id, { status: "cancelled", offset });
+                return;
+              }
+              if (flags.paused) {
+                patchTask(task.id, { status: "paused", offset, speedBps: 0 });
+                return;
+              }
+              const end = Math.min(total, offset + FS_CHUNK_SIZE);
+              const slice = new Uint8Array(await f.slice(offset, end).arrayBuffer());
+              const w = await dstAdapter.call({
+                op: "write",
+                path: task.dstPath,
+                offset,
+                data: bytesToB64(slice),
+                truncate: offset === 0,
+              });
+              if (w.kind === "err") throw new Error(w.message);
+              offset = end;
+              bytesSinceStart += slice.byteLength;
+              const elapsedSec = Math.max(0.05, (performance.now() - tStart) / 1000);
+              patchTask(task.id, { transferredBytes: offset, offset, speedBps: bytesSinceStart / elapsedSec });
+            }
+          }
+          patchTask(task.id, { status: "done", transferredBytes: total, offset: total, speedBps: 0 });
+          void api.scandrop?.recordTransfer?.({
+            outgoing: task.srcId === "local",
+            title: task.name,
+            sizeBytes: total,
+            srcPath: task.srcPath,
+            dstPath: task.dstPath,
+            peerName: task.srcId === "local" ? task.dstLabel : task.srcLabel,
+          });
+        } catch (e) {
+          patchTask(task.id, { status: "failed", error: errorText(e), speedBps: 0 });
+        }
+        return;
+      }
+
+      const srcAdapter = await ensureAdapter(task.srcId);
+      if (task.isDir) {
+        try {
+          const mk = await dstAdapter.call({ op: "mkdir", path: task.dstPath });
+          if (mk.kind === "err") throw new Error(mk.message);
+          const list = await srcAdapter.call({ op: "list", path: task.srcPath });
+          if (list.kind === "err") throw new Error(list.message);
+          if (list.kind !== "listing") throw new Error("unexpected list response");
+          const children: TransferTask[] = list.entries.map((child) => ({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: child.name,
+            isDir: child.isDir,
+            srcId: task.srcId,
+            srcLabel: task.srcLabel,
+            srcPath: child.path,
+            srcSep: task.srcSep,
+            dstId: task.dstId,
+            dstLabel: task.dstLabel,
+            dstDir: task.dstPath,
+            dstPath: joinRemotePath(task.dstPath, child.name, task.dstSep),
+            dstSep: task.dstSep,
+            totalBytes: child.size,
+            transferredBytes: 0,
+            speedBps: 0,
+            status: "queued",
+            offset: 0,
+            targetPane: task.targetPane,
+          }));
+          setTasks((prev) => [
+            ...prev.map((tk) => (tk.id === task.id ? { ...tk, status: "done" as const } : tk)),
+            ...children,
+          ]);
+        } catch (e) {
+          patchTask(task.id, { status: "failed", error: errorText(e) });
+        }
+        return;
+      }
+
+      // Single file chunked streaming (Local ↔ Remote or Remote A ↔ Remote B)
+      let offset = task.offset;
+      let total = task.totalBytes;
+      const tStart = performance.now();
+      let bytesSinceStart = 0;
+      try {
+        while (true) {
+          if (flags.cancelled) {
+            await dstAdapter.call({ op: "delete", path: task.dstPath }).catch(() => {});
+            patchTask(task.id, { status: "cancelled", offset, speedBps: 0 });
+            return;
+          }
+          if (flags.paused) {
+            patchTask(task.id, { status: "paused", offset, speedBps: 0 });
+            return;
+          }
+          const rd = await srcAdapter.call({ op: "read", path: task.srcPath, offset, len: FS_CHUNK_SIZE });
+          if (rd.kind === "err") throw new Error(rd.message);
+          if (rd.kind !== "data") throw new Error("unexpected read response");
+          total = rd.total || total;
+          const chunk = b64ToBytes(rd.data);
+          if (chunk.byteLength === 0 && offset === 0) {
+            const w = await dstAdapter.call({ op: "write", path: task.dstPath, offset: 0, data: "", truncate: true });
+            if (w.kind === "err") throw new Error(w.message);
+            break;
+          }
+          if (chunk.byteLength > 0) {
+            const w = await dstAdapter.call({
+              op: "write",
+              path: task.dstPath,
+              offset,
+              data: rd.data,
+              truncate: offset === 0,
+            });
+            if (w.kind === "err") throw new Error(w.message);
+            offset += chunk.byteLength;
+            bytesSinceStart += chunk.byteLength;
+            const elapsedSec = Math.max(0.05, (performance.now() - tStart) / 1000);
+            patchTask(task.id, {
+              totalBytes: total,
+              transferredBytes: offset,
+              offset,
+              speedBps: bytesSinceStart / elapsedSec,
+            });
+          }
+          if (rd.eof || chunk.byteLength === 0) break;
+        }
+        patchTask(task.id, { status: "done", totalBytes: total, transferredBytes: offset, offset, speedBps: 0 });
+        void api.scandrop?.recordTransfer?.({
+          outgoing: task.srcId === "local",
+          title: task.name,
+          sizeBytes: total || offset,
+          srcPath: task.srcPath,
+          dstPath: task.dstPath,
+          peerName: task.srcId === "local" ? task.dstLabel : task.srcLabel,
+        });
+      } catch (e) {
+        patchTask(task.id, { status: "failed", error: errorText(e), speedBps: 0 });
+      }
+    },
+    [ensureAdapter, patchTask],
+  );
+
+  const pumpQueue = useCallback(async () => {
+    if (workerRunningRef.current) return;
+    workerRunningRef.current = true;
+    try {
+      const touchedPanes = new Set<"left" | "right">();
+      while (true) {
+        const next = tasksRef.current.find((tk) => tk.status === "queued");
+        if (!next) break;
+        await expandAndRunTask(next);
+        touchedPanes.add(next.targetPane);
+      }
+      if (touchedPanes.has("left") && leftState.adapter && leftState.cwd) {
+        void loadPaneDir("left", leftState.adapter, leftState.cwd);
+      }
+      if (touchedPanes.has("right") && rightState.adapter && rightState.cwd) {
+        void loadPaneDir("right", rightState.adapter, rightState.cwd);
+      }
+    } finally {
+      workerRunningRef.current = false;
+    }
+  }, [expandAndRunTask, leftState.adapter, leftState.cwd, rightState.adapter, rightState.cwd, loadPaneDir]);
+
+  const enqueueFromPane = useCallback(
+    (fromSide: "left" | "right") => {
+      const src = fromSide === "left" ? leftState : rightState;
+      const dst = fromSide === "left" ? rightState : leftState;
+      const srcId = fromSide === "left" ? leftId : rightId;
+      const dstId = fromSide === "left" ? rightId : leftId;
+      const dstPane: "left" | "right" = fromSide === "left" ? "right" : "left";
+      if (!src.adapter || !dst.adapter) return;
+      if (!dst.cwd) {
+        onNotify(t("dp.needDestPath"));
+        return;
+      }
+      if (srcId === dstId && src.cwd === dst.cwd) {
+        onNotify(t("dp.sameDeviceWarn"));
+        return;
+      }
+      const chosen = src.entries.filter((e) => src.selected.has(e.path));
+      if (chosen.length === 0) return;
+      const newTasks: TransferTask[] = chosen.map((e) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: e.name,
+        isDir: e.isDir,
+        srcId,
+        srcLabel: src.adapter!.label,
+        srcPath: e.path,
+        srcSep: src.sep,
+        dstId,
+        dstLabel: dst.adapter!.label,
+        dstDir: dst.cwd,
+        dstPath: joinRemotePath(dst.cwd, e.name, dst.sep),
+        dstSep: dst.sep,
+        totalBytes: e.size,
+        transferredBytes: 0,
+        speedBps: 0,
+        status: "queued",
+        offset: 0,
+        targetPane: dstPane,
+      }));
+      setTasks((prev) => [...newTasks, ...prev]);
+      onNotify(t("dp.transferStarted", { count: newTasks.length }));
+      window.setTimeout(() => void pumpQueue(), 20);
+    },
+    [leftState, rightState, leftId, rightId, onNotify, t, pumpQueue],
+  );
+
+  const enqueueBrowserFiles = useCallback(
+    (targetPane: "left" | "right", files: File[]) => {
+      const dst = targetPane === "left" ? leftState : rightState;
+      const dstId = targetPane === "left" ? leftId : rightId;
+      if (!dst.adapter || !dst.cwd) {
+        onNotify(t("dp.needDestPath"));
+        return;
+      }
+      const newTasks: TransferTask[] = files.map((f) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: f.name,
+        isDir: false,
+        srcId: "local",
+        srcLabel: t("dp.localDevice"),
+        srcPath: f.name,
+        srcSep: "/",
+        dstId,
+        dstLabel: dst.adapter!.label,
+        dstDir: dst.cwd,
+        dstPath: joinRemotePath(dst.cwd, f.name, dst.sep),
+        dstSep: dst.sep,
+        localFile: f,
+        totalBytes: f.size,
+        transferredBytes: 0,
+        speedBps: 0,
+        status: "queued",
+        offset: 0,
+        targetPane,
+      }));
+      setTasks((prev) => [...newTasks, ...prev]);
+      onNotify(t("dp.transferStarted", { count: newTasks.length }));
+      window.setTimeout(() => void pumpQueue(), 20);
+    },
+    [leftState, rightState, leftId, rightId, onNotify, t, pumpQueue],
+  );
+
+  // Native OS file drop onto left or right pane (desktop Tauri)
+  useEffect(() => {
+    if (!USE_NATIVE_OS_DROP) return;
+    let alive = true;
+    const unlisten = getCurrentWebviewWindow()
+      .onDragDropEvent((ev) => {
+        if (!alive || ev.payload.type !== "drop") return;
+        const pos = ev.payload.position;
+        const scale = devicePixelRatio || 1;
+        const el = document.elementFromPoint(pos.x / scale, pos.y / scale);
+        const paneEl = el?.closest("[data-pane-side]") as HTMLElement | null;
+        if (!paneEl) return;
+        const side = paneEl.dataset.paneSide as "left" | "right";
+        const paths = ev.payload.paths || [];
+        if (paths.length === 0) return;
+        const dst = side === "left" ? leftState : rightState;
+        const dstId = side === "left" ? leftId : rightId;
+        if (!dst.adapter || !dst.cwd) {
+          onNotify(t("dp.needDestPath"));
+          return;
+        }
+        const newTasks: TransferTask[] = paths.map((p) => {
+          const name = p.split(/[\\/]/).pop() || "file";
+          return {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name,
+            isDir: false,
+            srcId: "local",
+            srcLabel: t("dp.localDevice"),
+            srcPath: p,
+            srcSep: p.includes("\\") ? "\\" : "/",
+            dstId,
+            dstLabel: dst.adapter!.label,
+            dstDir: dst.cwd,
+            dstPath: joinRemotePath(dst.cwd, name, dst.sep),
+            dstSep: dst.sep,
+            totalBytes: 0,
+            transferredBytes: 0,
+            speedBps: 0,
+            status: "queued",
+            offset: 0,
+            targetPane: side,
+          };
+        });
+        setTasks((prev) => [...newTasks, ...prev]);
+        onNotify(t("dp.transferStarted", { count: newTasks.length }));
+        window.setTimeout(() => void pumpQueue(), 20);
+      })
+      .catch(() => () => {});
+    return () => {
+      alive = false;
+      void unlisten.then((fn) => fn());
+    };
+  }, [leftState, rightState, leftId, rightId, onNotify, t, pumpQueue]);
+
+  // Queue bulk controls
+  const pauseTask = (id: string) => {
+    const flags = controlFlagsRef.current.get(id) ?? { paused: false, cancelled: false };
+    flags.paused = true;
+    controlFlagsRef.current.set(id, flags);
+    patchTask(id, { status: "paused", speedBps: 0 });
+  };
+  const resumeTask = (id: string) => {
+    const flags = controlFlagsRef.current.get(id) ?? { paused: false, cancelled: false };
+    flags.paused = false;
+    flags.cancelled = false;
+    controlFlagsRef.current.set(id, flags);
+    patchTask(id, { status: "queued" });
+    window.setTimeout(() => void pumpQueue(), 20);
+  };
+  const cancelTask = (id: string) => {
+    const flags = controlFlagsRef.current.get(id) ?? { paused: false, cancelled: false };
+    flags.cancelled = true;
+    controlFlagsRef.current.set(id, flags);
+    patchTask(id, { status: "cancelled", speedBps: 0 });
+  };
+  const pauseAll = () => {
+    for (const tk of tasksRef.current) {
+      if (tk.status === "queued" || tk.status === "running") pauseTask(tk.id);
+    }
+  };
+  const resumeAll = () => {
+    let any = false;
+    for (const tk of tasksRef.current) {
+      if (tk.status === "paused" || tk.status === "failed") {
+        const flags = controlFlagsRef.current.get(tk.id) ?? { paused: false, cancelled: false };
+        flags.paused = false;
+        flags.cancelled = false;
+        controlFlagsRef.current.set(tk.id, flags);
+        any = true;
+      }
+    }
+    if (any) {
+      setTasks((prev) =>
+        prev.map((tk) => (tk.status === "paused" || tk.status === "failed" ? { ...tk, status: "queued" } : tk)),
+      );
+      window.setTimeout(() => void pumpQueue(), 20);
+    }
+  };
+  const cancelAll = () => {
+    for (const tk of tasksRef.current) {
+      if (tk.status === "queued" || tk.status === "running" || tk.status === "paused") cancelTask(tk.id);
+    }
+  };
+  const clearDone = () => {
+    setTasks((prev) => prev.filter((tk) => tk.status === "queued" || tk.status === "running" || tk.status === "paused"));
+    onClearRecords();
+  };
+
+  // Preview handler
+  const closePreview = () => {
+    setPreview((cur) => {
+      if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
+      return null;
+    });
+  };
+  const openPreview = async (adapter: FsAdapter, entry: FsEntry) => {
+    const kind = detectPreviewKind(entry.name);
+    if (!kind) return;
+    setPreview((cur) => {
+      if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
+      return { adapter, entry, kind, loading: true };
+    });
+    const limit = kind === "text" ? PREVIEW_TEXT_MAX_BYTES : PREVIEW_MEDIA_MAX_BYTES;
+    try {
+      if (kind !== "text" && entry.size > limit) {
+        setPreview({ adapter, entry, kind, loading: false, error: t("explorer.previewTooLarge", { max: fmtBytes(limit) }) });
+        return;
+      }
+      const chunks: Uint8Array[] = [];
+      let offset = 0;
+      let total = entry.size;
+      let truncated = false;
+      while (true) {
+        const want = Math.min(FS_CHUNK_SIZE, limit - offset);
+        if (want <= 0) {
+          truncated = offset < total;
+          break;
+        }
+        const rd = await adapter.call({ op: "read", path: entry.path, offset, len: want });
+        if (rd.kind === "err") throw new Error(rd.message);
+        if (rd.kind !== "data") break;
+        total = rd.total || total;
+        const b = b64ToBytes(rd.data);
+        if (b.byteLength > 0) {
+          chunks.push(b);
+          offset += b.byteLength;
+        }
+        if (rd.eof || b.byteLength === 0) break;
+      }
+      const merged = new Uint8Array(offset);
+      let pos = 0;
+      for (const c of chunks) {
+        merged.set(c, pos);
+        pos += c.byteLength;
+      }
+      if (kind === "text") {
+        setPreview({
+          adapter,
+          entry,
+          kind,
+          loading: false,
+          text: new TextDecoder("utf-8", { fatal: false }).decode(merged),
+          truncated,
+        });
+      } else {
+        const blobUrl = URL.createObjectURL(new Blob([merged.buffer as ArrayBuffer], { type: mimeForName(entry.name) }));
+        setPreview({ adapter, entry, kind, loading: false, blobUrl });
+      }
+    } catch (e) {
+      setPreview({ adapter, entry, kind, loading: false, error: errorText(e) });
+    }
+  };
+
+  // Filtered queue rows
+  const activeTaskCount =
+    tasks.filter((tk) => tk.status === "queued" || tk.status === "running" || tk.status === "paused").length +
+    activeBridgeTransfers.length;
+  const pendingCount = incomingOffers.length;
+  const showPending = queueFilter !== "done";
+  const showActive = queueFilter !== "done";
+  const showDone = queueFilter !== "active";
+
+  const visibleTasks = tasks.filter((tk) => {
+    const isActive = tk.status === "queued" || tk.status === "running" || tk.status === "paused";
+    if (queueFilter === "active") return isActive;
+    if (queueFilter === "done") return !isActive;
+    return true;
+  });
+
+  const makePaneOps = (side: "left" | "right") => {
+    const st = side === "left" ? leftState : rightState;
+    return {
+      onCreateFolder: async (name: string) => {
+        if (!st.adapter || !st.cwd) return;
+        const r = await st.adapter.call({ op: "mkdir", path: joinRemotePath(st.cwd, name, st.sep) });
+        if (r.kind === "err") onNotify(r.message);
+        else await loadPaneDir(side, st.adapter, st.cwd);
+      },
+      onRename: async (entry: FsEntry, nextName: string) => {
+        if (!st.adapter) return;
+        const base = st.cwd || entry.path.slice(0, Math.max(0, entry.path.lastIndexOf(st.sep)));
+        const r = await st.adapter.call({ op: "rename", from: entry.path, to: joinRemotePath(base, nextName, st.sep) });
+        if (r.kind === "err") onNotify(r.message);
+        else await loadPaneDir(side, st.adapter, st.cwd);
+      },
+      onDelete: async (entry: FsEntry) => {
+        if (!st.adapter) return;
+        const r = await st.adapter.call({ op: "delete", path: entry.path });
+        if (r.kind === "err") onNotify(r.message);
+        else await loadPaneDir(side, st.adapter, st.cwd);
+      },
+    };
+  };
+
+  const leftOps = makePaneOps("left");
+  const rightOps = makePaneOps("right");
+  const leftEp = endpoints.find((e) => e.id === leftId);
+  const rightEp = endpoints.find((e) => e.id === rightId);
+
+  const hasAnyQueueRow =
+    (showPending && incomingOffers.length > 0) ||
+    (showActive && activeBridgeTransfers.length > 0) ||
+    visibleTasks.length > 0 ||
+    (showDone && records.length > 0);
+
+  return (
+    <div className="dp2-shell">
+      {/* Mobile portrait 2-pane toggle */}
+      <div className="dp2-mobile-switch">
+        <button
+          type="button"
+          className={`btn btn-sm ${mobilePane === "left" ? "btn-primary" : ""}`}
+          onClick={() => setMobilePane("left")}
+        >
+          {leftEp?.label || t("dp.localDevice")}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${mobilePane === "right" ? "btn-primary" : ""}`}
+          onClick={() => setMobilePane("right")}
+        >
+          {rightEp?.label || t("dp.selectDevice")}
+        </button>
+      </div>
+
+      {/* Dual-Pane Workspace */}
+      <div className={`dp2-panes show-${mobilePane}`}>
+        <PaneView
+          side="left"
+          endpoints={endpoints}
+          selectedId={leftId}
+          onSelectId={setLeftId}
+          adapter={leftState.adapter}
+          cwd={leftState.cwd}
+          sep={leftState.sep}
+          roots={leftState.roots}
+          entries={leftState.entries}
+          loading={leftState.loading}
+          error={leftState.error}
+          selectedPaths={leftState.selected}
+          onChangeSelected={(selected) => setLeftState((p) => ({ ...p, selected }))}
+          onNavigate={(path) => {
+            if (leftState.adapter) void loadPaneDir("left", leftState.adapter, path);
+          }}
+          onRefresh={() => {
+            if (leftState.adapter) void loadPaneDir("left", leftState.adapter, leftState.cwd);
+            else void initPane("left", leftId, true);
+          }}
+          onCreateFolder={leftOps.onCreateFolder}
+          onRename={leftOps.onRename}
+          onDelete={leftOps.onDelete}
+          onPreview={(entry) => leftState.adapter && void openPreview(leftState.adapter, entry)}
+          onSendSelected={() => enqueueFromPane("left")}
+          onDropFromOtherPane={() => enqueueFromPane("right")}
+          onUploadLocalFiles={(files) => enqueueBrowserFiles("left", files)}
+          onOpenTerminal={
+            leftEp?.device
+              ? () => setTerminalTarget({ target: targetFromDevice(leftEp.device!), cwd: leftState.cwd })
+              : undefined
+          }
+          canSend={!!leftState.adapter && !!rightState.adapter && !!rightState.cwd}
+          refreshTick={leftState.tick}
+        />
+
+        <PaneView
+          side="right"
+          endpoints={endpoints}
+          selectedId={rightId}
+          onSelectId={setRightId}
+          adapter={rightState.adapter}
+          cwd={rightState.cwd}
+          sep={rightState.sep}
+          roots={rightState.roots}
+          entries={rightState.entries}
+          loading={rightState.loading}
+          error={rightState.error}
+          selectedPaths={rightState.selected}
+          onChangeSelected={(selected) => setRightState((p) => ({ ...p, selected }))}
+          onNavigate={(path) => {
+            if (rightState.adapter) void loadPaneDir("right", rightState.adapter, path);
+          }}
+          onRefresh={() => {
+            if (rightState.adapter) void loadPaneDir("right", rightState.adapter, rightState.cwd);
+            else void initPane("right", rightId, true);
+          }}
+          onCreateFolder={rightOps.onCreateFolder}
+          onRename={rightOps.onRename}
+          onDelete={rightOps.onDelete}
+          onPreview={(entry) => rightState.adapter && void openPreview(rightState.adapter, entry)}
+          onSendSelected={() => enqueueFromPane("right")}
+          onDropFromOtherPane={() => enqueueFromPane("left")}
+          onUploadLocalFiles={(files) => enqueueBrowserFiles("right", files)}
+          onOpenTerminal={
+            rightEp?.device
+              ? () => setTerminalTarget({ target: targetFromDevice(rightEp.device!), cwd: rightState.cwd })
+              : undefined
+          }
+          canSend={!!leftState.adapter && !!rightState.adapter && !!leftState.cwd}
+          refreshTick={rightState.tick}
+        />
+      </div>
+
+      {/* Bottom Unified Transfer Queue (UU Remote Style — inline confirmations, zero popups!) */}
+      <section className="dp2-queue">
+        <div className="dp2-queue-head">
+          <div className="dp2-queue-title">
+            <strong>{t("dp.queueTitle")}</strong>
+            {pendingCount > 0 && <span className="dp2-badge warn">{pendingCount}</span>}
+            {activeTaskCount > 0 && <span className="dp2-badge live">{activeTaskCount}</span>}
+            <div className="dp2-q-filters">
+              {(["all", "active", "done"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`dp2-q-pill ${queueFilter === f ? "active" : ""}`}
+                  onClick={() => setQueueFilter(f)}
+                >
+                  {t(
+                    f === "all"
+                      ? "dp.queueFilterAll"
+                      : f === "active"
+                        ? "dp.queueFilterActive"
+                        : "dp.queueFilterDone",
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="dp2-queue-actions">
+            <label className="dp2-auto-accept" title={t("drop.autoAcceptHint")}>
+              <span>{t("drop.autoAcceptShort")}</span>
+              <input
+                type="checkbox"
+                className="switch switch-sm"
+                checked={autoAccept}
+                onChange={(e) => onToggleAutoAccept(e.target.checked)}
+              />
+            </label>
+            <button type="button" className="dp2-q-btn" onClick={pauseAll} disabled={activeTaskCount === 0}>
+              {t("dp.queuePauseAll")}
+            </button>
+            <button
+              type="button"
+              className="dp2-q-btn"
+              onClick={resumeAll}
+              disabled={!tasks.some((tk) => tk.status === "paused" || tk.status === "failed")}
+            >
+              {t("dp.queueResumeAll")}
+            </button>
+            <button type="button" className="dp2-q-btn" onClick={cancelAll} disabled={activeTaskCount === 0}>
+              {t("dp.queueCancelAll")}
+            </button>
+            <button
+              type="button"
+              className="dp2-q-btn"
+              onClick={clearDone}
+              disabled={records.length === 0 && !tasks.some((tk) => tk.status !== "queued" && tk.status !== "running" && tk.status !== "paused")}
+            >
+              {t("dp.queueClearDone")}
+            </button>
+          </div>
+        </div>
+
+        <div className="dp2-queue-body">
+          <table className="dp2-q-table">
+            <thead>
+              <tr>
+                <th>{t("dp.qColName")}</th>
+                <th style={{ width: 170 }}>{t("dp.qColStatus")}</th>
+                <th style={{ width: 92 }}>{t("dp.qColSize")}</th>
+                <th>{t("dp.qColSrc")}</th>
+                <th>{t("dp.qColDst")}</th>
+                <th style={{ width: 160 }}>{t("dp.qColActions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {!hasAnyQueueRow && (
+                <tr>
+                  <td colSpan={6} className="dp2-empty-cell muted small">
+                    {t("dp.queueEmpty")}
+                  </td>
+                </tr>
+              )}
+
+              {/* 1. Pending Incoming Offers — Inline Confirm / Decline (NO popup!) */}
+              {showPending &&
+                incomingOffers.map((offer) => {
+                  const title =
+                    offer.files.length === 1
+                      ? offer.files[0].name
+                      : `${offer.files[0]?.name ?? "File"} (+${offer.files.length - 1})`;
+                  return (
+                    <tr key={`offer:${offer.id}`} className="dp2-q-row pending">
+                      <td className="ellipsis" title={offer.files.map((f) => f.name).join(", ")}>
+                        <strong>{title}</strong>
+                      </td>
+                      <td>
+                        <span className="dp2-st-tag pending">{t("dp.stPending")}</span>
+                      </td>
+                      <td className="mono">{fmtBytes(offer.totalSize)}</td>
+                      <td className="ellipsis muted">{offer.senderName}</td>
+                      <td className="ellipsis muted">—</td>
+                      <td>
+                        <div className="dp2-q-ops">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary dp2-inline-btn"
+                            onClick={() => onDecideOffer(offer.id, true)}
+                          >
+                            {t("dp.accept")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm dp2-inline-btn"
+                            onClick={() => onDecideOffer(offer.id, false)}
+                          >
+                            {t("dp.decline")}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+
+              {/* 2. Active ScanDrop transfers */}
+              {showActive &&
+                activeBridgeTransfers.map((tr) => {
+                  const pct = tr.size > 0 ? Math.min(100, Math.round((tr.transferredBytes * 100) / tr.size)) : 0;
+                  return (
+                    <tr key={`sd:${tr.id}`} className="dp2-q-row">
+                      <td className="ellipsis" title={tr.name}>{tr.name}</td>
+                      <td>
+                        <div className="dp2-prog-cell">
+                          <div className="dp2-prog-track"><div className="dp2-prog-fill" style={{ width: `${pct}%` }} /></div>
+                          <span className="mono small">{pct}%</span>
+                        </div>
+                      </td>
+                      <td className="mono">{fmtBytes(tr.size)}</td>
+                      <td className="ellipsis muted">{tr.outgoing ? t("dp.localDevice") : tr.peerName}</td>
+                      <td className="ellipsis muted">{tr.outgoing ? tr.peerName : t("dp.localDevice")}</td>
+                      <td className="muted small">{t("dp.stRunning")}</td>
+                    </tr>
+                  );
+                })}
+
+              {/* 3. Dual-Pane Queue Tasks */}
+              {visibleTasks.map((tk) => {
+                const pct =
+                  tk.status === "done"
+                    ? 100
+                    : tk.totalBytes > 0
+                      ? Math.min(100, Math.round((tk.transferredBytes * 100) / tk.totalBytes))
+                      : 0;
+                const statusLabel =
+                  tk.status === "queued"
+                    ? t("dp.stQueued")
+                    : tk.status === "running"
+                      ? `${pct}% · ${tk.speedBps > 0 ? `${fmtBytes(tk.speedBps)}/s` : t("dp.stRunning")}`
+                      : tk.status === "paused"
+                        ? t("dp.stPaused")
+                        : tk.status === "done"
+                          ? t("dp.stDone")
+                          : tk.status === "cancelled"
+                            ? t("dp.stCancelled")
+                            : tk.error || t("dp.stFailed");
+                return (
+                  <tr key={tk.id} className={`dp2-q-row ${tk.status}`}>
+                    <td className="ellipsis" title={tk.name}>{tk.name}</td>
+                    <td>
+                      {tk.status === "running" || tk.status === "paused" ? (
+                        <div className="dp2-prog-cell">
+                          <div className="dp2-prog-track"><div className={`dp2-prog-fill ${tk.status}`} style={{ width: `${pct}%` }} /></div>
+                          <span className="mono small ellipsis">{statusLabel}</span>
+                        </div>
+                      ) : (
+                        <span className={`dp2-st-tag ${tk.status}`} title={statusLabel}>{statusLabel}</span>
+                      )}
+                    </td>
+                    <td className="mono">{tk.isDir ? "—" : fmtBytes(tk.totalBytes)}</td>
+                    <td className="ellipsis muted mono" title={`${tk.srcLabel}: ${tk.srcPath}`}>
+                      {tk.srcLabel} · {tk.srcPath}
+                    </td>
+                    <td className="ellipsis muted mono" title={`${tk.dstLabel}: ${tk.dstPath}`}>
+                      {tk.dstLabel} · {tk.dstPath}
+                    </td>
+                    <td>
+                      <div className="dp2-q-ops">
+                        {(tk.status === "running" || tk.status === "queued") && (
+                          <button type="button" className="dp2-q-link" onClick={() => pauseTask(tk.id)}>
+                            {t("dp.pause")}
+                          </button>
+                        )}
+                        {(tk.status === "paused" || tk.status === "failed") && (
+                          <button type="button" className="dp2-q-link primary" onClick={() => resumeTask(tk.id)}>
+                            {t("dp.resume")}
+                          </button>
+                        )}
+                        {(tk.status === "running" || tk.status === "queued" || tk.status === "paused") && (
+                          <button type="button" className="dp2-q-link danger" onClick={() => cancelTask(tk.id)}>
+                            {t("dp.cancel")}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {/* 4. Persisted History Records */}
+              {showDone &&
+                records.map((rec) => (
+                  <tr key={`rec:${rec.id}`} className="dp2-q-row done">
+                    <td className="ellipsis" title={rec.title}>{rec.title}</td>
+                    <td>
+                      <span className={`dp2-st-tag ${rec.outgoing ? "sent" : "received"}`}>
+                        {rec.outgoing ? t("dp.stSent") : t("dp.stReceived")}
+                      </span>
+                    </td>
+                    <td className="mono">{rec.sizeBytes != null && rec.sizeBytes > 0 ? fmtBytes(rec.sizeBytes) : "—"}</td>
+                    <td className="ellipsis muted mono" title={rec.srcPath || rec.peerName || rec.preview}>
+                      {rec.srcPath || (rec.outgoing ? t("dp.localDevice") : rec.peerName || "—")}
+                    </td>
+                    <td className="ellipsis muted mono" title={rec.dstPath || rec.path || rec.preview}>
+                      {rec.dstPath || rec.path || (rec.outgoing ? rec.peerName || "—" : rec.preview)}
+                    </td>
+                    <td>
+                      <div className="dp2-q-ops">
+                        {rec.url && (
+                          <button
+                            type="button"
+                            className="dp2-q-link primary"
+                            onClick={() =>
+                              void (IOS ? openIosUrl(rec.url!) : invoke("scandrop_open_url", { url: rec.url }))
+                            }
+                          >
+                            <IconExternal size={11} />
+                          </button>
+                        )}
+                        {rec.path && !rec.dangerous && (
+                          <button
+                            type="button"
+                            className="dp2-q-link primary"
+                            onClick={() =>
+                              void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))
+                            }
+                          >
+                            {t(IOS ? "sd.shareFile" : "sd.openFile")}
+                          </button>
+                        )}
+                        {rec.path && !IOS && (
+                          <button
+                            type="button"
+                            className="dp2-q-link"
+                            onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
+                          >
+                            {t("sd.openFolder")}
+                          </button>
+                        )}
+                        {!rec.dangerous && !rec.path && (
+                          <button type="button" className="dp2-q-link" onClick={() => onCopyRecord(rec)}>
+                            <IconCopy size={11} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="dp2-q-link danger"
+                          title={t("sd.removeRecord")}
+                          onClick={() => onRemoveRecord(rec.id)}
+                        >
+                          <IconClose size={11} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Inline File Preview Modal */}
+      {preview && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1300 }}
+          onPointerDown={(e) => e.target === e.currentTarget && closePreview()}
+        >
+          <div className="modal fx-preview-modal">
+            <div className="fx-head">
+              <strong className="ellipsis">{preview.entry.name}</strong>
+              <button type="button" className="icon-btn" onClick={closePreview}>
+                <IconClose size={15} />
+              </button>
+            </div>
+            <div className="fx-preview-body">
+              {preview.loading && <div className="muted small">{t("sd.loading")}</div>}
+              {preview.error && <div className="wd-status err">{preview.error}</div>}
+              {!preview.loading && !preview.error && preview.kind === "text" && (
+                <>
+                  {preview.truncated && <div className="muted small">{t("explorer.previewTruncated")}</div>}
+                  <pre className="fx-preview-text">{preview.text}</pre>
+                  {IOS && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void writeIosClipboard(preview.text || "")}
+                    >
+                      <IconCopy size={12} /> {t("sd.copy")}
+                    </button>
+                  )}
+                </>
+              )}
+              {!preview.loading && !preview.error && preview.kind === "image" && preview.blobUrl && (
+                <img className="fx-preview-img" src={preview.blobUrl} alt={preview.entry.name} />
+              )}
+              {!preview.loading && !preview.error && preview.kind === "pdf" && preview.blobUrl && (
+                <iframe className="fx-preview-pdf" src={preview.blobUrl} title={preview.entry.name} />
+              )}
+              {!preview.loading && !preview.error && preview.kind === "audio" && preview.blobUrl && (
+                <audio controls src={preview.blobUrl} style={{ width: "100%" }} />
+              )}
+              {!preview.loading && !preview.error && preview.kind === "video" && preview.blobUrl && (
+                <video controls src={preview.blobUrl} style={{ maxWidth: "100%", maxHeight: "70vh" }} />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {terminalTarget && (
+        <RemoteTerminalModal
+          target={terminalTarget.target}
+          initialCwd={terminalTarget.cwd}
+          onClose={() => setTerminalTarget(null)}
+        />
+      )}
+    </div>
+  );
+}

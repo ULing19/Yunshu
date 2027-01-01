@@ -66,6 +66,12 @@ enum Msg {
     },
     /// 控制端请求弹出桌面 ScanDrop 浮窗
     OpenScanDrop,
+    /// 远端经 FsReq::Write 写入本机文件完成，通知用户会话托盘写入传输记录
+    FsTransferRecord {
+        path: String,
+        size: u64,
+        peer_name: String,
+    },
     /// 剪贴板里还是它的话拿掉
     Withdraw {
         key: u64,
@@ -365,6 +371,13 @@ pub fn place_drop(offer: RemoteOffer, hint: airhand_proto::files::DropHint) {
 pub fn open_scandrop() {
     if let Some(conn) = tray() {
         conn.send(Msg::OpenScanDrop, Vec::new());
+    }
+}
+
+/// 通知登录会话中的托盘记录一条远端 FsReq::Write 接收完成的文件
+pub fn notify_fs_received(path: String, size: u64, peer_name: String) {
+    if let Some(conn) = tray() {
+        conn.send(Msg::FsTransferRecord { path, size, peer_name }, Vec::new());
     }
 }
 
@@ -730,10 +743,56 @@ fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
             items,
         })),
         Msg::PlaceDrop { key, items, hint } => {
+            let files: Vec<crate::scandrop::IncomingFileSummary> = items
+                .iter()
+                .filter(|entry| entry.kind == airhand_proto::files::FileKind::File)
+                .map(|entry| crate::scandrop::IncomingFileSummary {
+                    name: entry.name().to_owned(),
+                    size: entry.size,
+                })
+                .collect();
             let conn = conn.clone();
-            tokio::task::spawn_blocking(move || {
-                pull_drop_offer(&conn, key, items, hint);
-            });
+            crate::scandrop::queue_service_drop(
+                key,
+                files,
+                "Remote device".into(),
+                Box::new(move |accepted| {
+                    if accepted {
+                        tokio::task::spawn_blocking(move || {
+                            pull_drop_offer(&conn, key, items, hint);
+                        });
+                    } else {
+                        conn.send(Msg::DropDone { key }, Vec::new());
+                    }
+                }),
+            );
+        }
+        Msg::FsTransferRecord {
+            path,
+            size,
+            peer_name,
+        } => {
+            let title = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let kind = if crate::drop_sink::is_supported_image_name(&title) {
+                crate::drop_sink::DropKind::Image
+            } else {
+                crate::drop_sink::DropKind::File
+            };
+            crate::drop_sink::record_transfer(
+                kind,
+                false,
+                title,
+                format!("已接收 · {} B", size),
+                Some(std::path::PathBuf::from(&path)),
+                Some(size),
+                None,
+                Some(path),
+                (!peer_name.is_empty()).then_some(peer_name),
+            );
         }
         Msg::OpenScanDrop => {
             crate::scandrop::open_from_remote();
@@ -994,14 +1053,6 @@ fn pull_drop_offer(
     hint: airhand_proto::files::DropHint,
 ) {
     use std::io::Write;
-    use windows::core::{HSTRING, w};
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2};
-    let names = items.iter().take(4).map(|item| item.name()).collect::<Vec<_>>().join("\n");
-    let question = HSTRING::from(format!("是否下载远端发来的 {} 项文件？\n{}", items.len(), names));
-    if unsafe { MessageBoxW(None, &question, w!("云枢"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) } != IDYES {
-        conn.send(Msg::DropDone { key }, Vec::new());
-        return;
-    }
     let mut received = Vec::with_capacity(items.len());
     for entry in items {
         if entry.kind != airhand_proto::files::FileKind::File {

@@ -83,6 +83,7 @@ class HostService : Service() {
 
     private fun start(intent: Intent) {
         startForegroundCompat(notification(null, 0))
+        OtgUsbBridge.ensureHotplugReceiver(this)
         if (projection != null) return
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
         @Suppress("DEPRECATION")
@@ -278,6 +279,27 @@ class HostService : Service() {
             "snapshotRequest" -> {
                 capture?.requestSnapshot(e.optInt("maxWidth", 480), e.optInt("quality", 68))
             }
+            "fsTransfer" -> {
+                val path = e.optString("path")
+                if (path.isNotBlank()) {
+                    val name = path.substringAfterLast('/').ifBlank { "file" }
+                    val size = e.optLong("size", 0L).coerceAtLeast(0L)
+                    val mime = ClipFiles.inferMimeType(name)
+                    val isImg = mime.startsWith("image/", ignoreCase = true) || ClipFiles.isImageFilename(name)
+                    val fileUri = runCatching { android.net.Uri.fromFile(java.io.File(path)).toString() }.getOrNull()
+                    TransferHistory.record(
+                        kind = if (isImg) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                        outgoing = e.optString("direction") == "out",
+                        title = name,
+                        preview = TransferHistory.formatSize(size).ifBlank { path },
+                        source = TransferHistory.Source.REMOTE,
+                        savedUri = fileUri,
+                        mimeType = mime,
+                        sizeBytes = size,
+                        dstPath = path,
+                    )
+                }
+            }
             "audio" -> {
                 val p = projection
                 if (e.optBoolean("active") && audio == null && p != null) {
@@ -395,7 +417,7 @@ class HostService : Service() {
                     }
                 }
                 val item = OtgUsbBridge.listOtgDevices(this).firstOrNull {
-                    it.busid == id || it.deviceName == id
+                    it.busid == id || it.deviceName == id || it.deviceKey == id
                 }
                 if (item == null) {
                     sendShareReply(0, "Android 端未检测到 OTG 外设 $id，请确认 OTG 线已插稳")

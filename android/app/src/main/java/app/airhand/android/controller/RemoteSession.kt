@@ -578,6 +578,8 @@ class RemoteSession(
                     resetWarmupState()
                     resetPrivacy()
                     resetUnlockState()
+                    OtgUsbBridge.stopAll()
+                    tunnelRules.value = emptyList()
                     decoder.resetStream()
                     hdrActive.value = false
                     stats.value = null

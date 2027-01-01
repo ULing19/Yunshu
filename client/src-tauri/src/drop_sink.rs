@@ -15,12 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 #[cfg(not(target_os = "ios"))]
 use image::ImageReader;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 const MAX_BITMAP_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_BITMAP_PIXELS: u64 = 25_000_000;
-const MAX_RECORDS: usize = 20;
+const MAX_RECORDS: usize = 80;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 const DANGEROUS_EXTS: &[&str] = &[
@@ -59,7 +59,7 @@ fn get_hooks() -> PlatformHooks {
     hooks_cell().lock().unwrap().clone()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DropKind {
     Url,
@@ -69,23 +69,84 @@ pub enum DropKind {
     Dangerous,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DropRecord {
     pub id: u64,
     pub kind: DropKind,
     pub title: String,
     pub preview: String,
+    #[serde(default)]
     pub path: Option<String>,
+    #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
     pub dangerous: bool,
+    #[serde(default)]
     pub outgoing: bool,
+    #[serde(default)]
     pub timestamp_ms: u64,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub src_path: Option<String>,
+    #[serde(default)]
+    pub dst_path: Option<String>,
+    #[serde(default)]
+    pub peer_name: Option<String>,
+}
+
+fn records_file_path() -> PathBuf {
+    #[cfg(target_os = "ios")]
+    {
+        downloads_root().join(".transfer_records.json")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        dirs::data_local_dir()
+            .unwrap_or_else(downloads_root)
+            .join("Yunshu")
+            .join("transfer_records.json")
+    }
+}
+
+fn load_records_from_disk(path: &Path) -> VecDeque<DropRecord> {
+    if cfg!(test) {
+        return VecDeque::new();
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return VecDeque::new();
+    };
+    let Ok(mut list) = serde_json::from_str::<Vec<DropRecord>>(&raw) else {
+        return VecDeque::new();
+    };
+    list.truncate(MAX_RECORDS);
+    let max_id = list.iter().map(|r| r.id).max().unwrap_or(0);
+    NEXT_RECORD_ID.fetch_max(max_id.saturating_add(1), Ordering::AcqRel);
+    VecDeque::from(list)
+}
+
+fn save_records_to_disk(path: &Path, records: &VecDeque<DropRecord>) {
+    if cfg!(test) {
+        return;
+    }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let _ = fs::create_dir_all(parent);
+    let slice: Vec<&DropRecord> = records.iter().collect();
+    let Ok(json) = serde_json::to_vec(&slice) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, json).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    }
 }
 
 fn records_store() -> &'static Mutex<VecDeque<DropRecord>> {
     static RECORDS: OnceLock<Mutex<VecDeque<DropRecord>>> = OnceLock::new();
-    RECORDS.get_or_init(Mutex::default)
+    RECORDS.get_or_init(|| Mutex::new(load_records_from_disk(&records_file_path())))
 }
 
 pub fn recent_records() -> Vec<DropRecord> {
@@ -104,6 +165,7 @@ pub fn clear_records() {
             return;
         }
         store.clear();
+        save_records_to_disk(&records_file_path(), &store);
     }
     if let Some(cb) = get_hooks().on_records_changed {
         cb();
@@ -115,7 +177,11 @@ pub fn remove_record(id: u64) -> bool {
         let mut store = records_store().lock().unwrap();
         let before = store.len();
         store.retain(|r| r.id != id);
-        store.len() != before
+        let changed = store.len() != before;
+        if changed {
+            save_records_to_disk(&records_file_path(), &store);
+        }
+        changed
     };
     if removed && let Some(cb) = get_hooks().on_records_changed {
         cb();
@@ -130,7 +196,30 @@ pub fn record_outgoing(
     path: Option<PathBuf>,
     url: Option<String>,
 ) {
-    push_record_inner(kind, title, preview, path, url, false, true);
+    let size_bytes = path.as_ref().and_then(|p| fs::metadata(p).ok()).map(|m| m.len());
+    let src_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    push_record_inner(
+        kind, title, preview, path, url, false, true, size_bytes, src_path, None, None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_transfer(
+    kind: DropKind,
+    outgoing: bool,
+    title: String,
+    preview: String,
+    path: Option<PathBuf>,
+    size_bytes: Option<u64>,
+    src_path: Option<String>,
+    dst_path: Option<String>,
+    peer_name: Option<String>,
+) {
+    let dangerous = is_dangerous_filename(&title);
+    push_record_inner(
+        kind, title, preview, path, None, dangerous, outgoing, size_bytes, src_path, dst_path,
+        peer_name,
+    );
 }
 
 fn push_record(
@@ -141,9 +230,14 @@ fn push_record(
     url: Option<String>,
     dangerous: bool,
 ) {
-    push_record_inner(kind, title, preview, path, url, dangerous, false);
+    let size_bytes = path.as_ref().and_then(|p| fs::metadata(p).ok()).map(|m| m.len());
+    let dst_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    push_record_inner(
+        kind, title, preview, path, url, dangerous, false, size_bytes, None, dst_path, None,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_record_inner(
     kind: DropKind,
     title: String,
@@ -152,6 +246,10 @@ fn push_record_inner(
     url: Option<String>,
     dangerous: bool,
     outgoing: bool,
+    size_bytes: Option<u64>,
+    src_path: Option<String>,
+    dst_path: Option<String>,
+    peer_name: Option<String>,
 ) {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -167,6 +265,10 @@ fn push_record_inner(
         dangerous,
         outgoing,
         timestamp_ms: now_ms,
+        size_bytes,
+        src_path,
+        dst_path,
+        peer_name,
     };
     {
         let mut store = records_store().lock().unwrap();
@@ -174,6 +276,7 @@ fn push_record_inner(
         while store.len() > MAX_RECORDS {
             store.pop_back();
         }
+        save_records_to_disk(&records_file_path(), &store);
     }
     if let Some(cb) = get_hooks().on_records_changed {
         cb();
@@ -848,5 +951,32 @@ mod tests {
         assert_eq!(cleanup_temp_dir(&dir, 7), 0);
         assert!(fresh.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_record_persists_json_roundtrip() {
+        let rec = DropRecord {
+            id: 42,
+            kind: DropKind::File,
+            title: "report.pdf".into(),
+            preview: "1.2 MB".into(),
+            path: Some("/tmp/report.pdf".into()),
+            url: None,
+            dangerous: false,
+            outgoing: true,
+            timestamp_ms: 1_700_000_000_000,
+            size_bytes: Some(1_258_291),
+            src_path: Some("/src/report.pdf".into()),
+            dst_path: Some("/dst/report.pdf".into()),
+            peer_name: Some("Tablet".into()),
+        };
+        let raw = serde_json::to_string(&vec![&rec]).unwrap();
+        let back: Vec<DropRecord> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].id, 42);
+        assert_eq!(back[0].size_bytes, Some(1_258_291));
+        assert_eq!(back[0].src_path.as_deref(), Some("/src/report.pdf"));
+        assert_eq!(back[0].dst_path.as_deref(), Some("/dst/report.pdf"));
+        assert_eq!(back[0].peer_name.as_deref(), Some("Tablet"));
     }
 }

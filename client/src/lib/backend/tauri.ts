@@ -15,6 +15,8 @@ import type {
   Backend,
   CaptchaChallenge,
   CaptchaVerifyResult,
+  FsReq,
+  FsResp,
   HostShareInfo,
   LocalAttachResult,
   LocalDevicesReport,
@@ -218,6 +220,7 @@ const scandropApi: ScanDropControlApi = {
       scandropHotkey?: string;
       scandropFloatEnabled?: boolean;
       dropTempDays?: number;
+      dropAutoAccept?: boolean;
     }>("scandrop_state");
     return {
       scandropUrl: s.scandropUrl ?? "",
@@ -225,6 +228,7 @@ const scandropApi: ScanDropControlApi = {
       scandropHotkey: s.scandropHotkey ?? "",
       scandropFloatEnabled: s.scandropFloatEnabled !== false,
       dropTempDays: s.dropTempDays ?? 7,
+      dropAutoAccept: s.dropAutoAccept !== false,
     };
   },
   saveSettings: (settings) =>
@@ -233,6 +237,17 @@ const scandropApi: ScanDropControlApi = {
       scandropHotkey: settings.scandropHotkey,
       scandropFloatEnabled: settings.scandropFloatEnabled,
       dropTempDays: settings.dropTempDays,
+      dropAutoAccept: settings.dropAutoAccept,
+    }),
+  setAutoAccept: (on: boolean) => invoke<void>("scandrop_set_auto_accept", { on }),
+  recordTransfer: (entry) =>
+    invoke<void>("drop_record_transfer", {
+      outgoing: entry.outgoing,
+      title: entry.title,
+      sizeBytes: entry.sizeBytes,
+      srcPath: entry.srcPath,
+      dstPath: entry.dstPath,
+      peerName: entry.peerName ?? null,
     }),
   openWindow: () => invoke<void>("scandrop_open_window"),
   saveUrl: async (url: string) => {
@@ -259,6 +274,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly tray = IOS ? undefined : trayApi;
   readonly shareConfig = IOS ? undefined : shareConfigApi;
   readonly tunnelLocal = IOS ? undefined : tunnelLocalApi;
+  readonly localFsCall = (req: FsReq) => invoke<FsResp>("local_fs_call", { req });
   readonly scandrop = IOS ? { ...scandropApi, openWindow: async () => {
     const { store } = await import("../store");
     store.setNavPage("drop");

@@ -674,6 +674,14 @@ fun SettingsTab(
                         }
                         Toggle(
                             Icons.Outlined.CloudDownload,
+                            stringResource(R.string.drop_auto_accept),
+                            stringResource(R.string.drop_auto_accept_desc),
+                            s.dropAutoAccept,
+                        ) { v ->
+                            app.updateSettings { it.copy(dropAutoAccept = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.CloudDownload,
                             stringResource(R.string.transfer_enable_clip_file_sync),
                             stringResource(R.string.transfer_enable_clip_file_sync_desc),
                             s.enableClipboardFileSync,

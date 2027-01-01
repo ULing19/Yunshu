@@ -936,6 +936,7 @@ export interface ScanDropSettings {
   scandropHotkey: string;
   scandropFloatEnabled: boolean;
   dropTempDays: number;
+  dropAutoAccept?: boolean;
 }
 
 export interface ScanDropControlApi {
@@ -943,6 +944,15 @@ export interface ScanDropControlApi {
   setFloatEnabled(enabled: boolean): Promise<void>;
   getSettings(): Promise<ScanDropSettings>;
   saveSettings(settings: ScanDropSettings): Promise<void>;
+  setAutoAccept?(on: boolean): Promise<void>;
+  recordTransfer?(entry: {
+    outgoing: boolean;
+    title: string;
+    sizeBytes: number;
+    srcPath: string;
+    dstPath: string;
+    peerName?: string | null;
+  }): Promise<void>;
   openWindow(): Promise<void>;
   saveUrl(url: string): Promise<void>;
   joinRoom?(roomId: string, keyB64: string, accountRoom?: boolean): Promise<void>;
@@ -1181,6 +1191,8 @@ export interface Backend {
   readonly shareConfig?: ShareConfigApi;
   /** 本机串口 / USB 枚举、共享与虚拟挂载（仅桌面版） */
   readonly tunnelLocal?: TunnelLocalApi;
+  /** 本机文件系统读写（双栏双向文件互传左/右栏本机侧使用） */
+  readonly localFsCall?: (req: FsReq) => Promise<FsResp>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

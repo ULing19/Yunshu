@@ -396,6 +396,8 @@ fn list_roots() -> FsResp {
     push_shortcut("Desktop", from_active("Desktop", dirs::desktop_dir()));
     push_shortcut("Downloads", from_active("Downloads", dirs::download_dir()));
     push_shortcut("Documents", from_active("Documents", dirs::document_dir()));
+    push_shortcut("Pictures", from_active("Pictures", dirs::picture_dir()));
+    push_shortcut("Videos", from_active("Videos", dirs::video_dir()));
     push_shortcut("Home", active_home);
 
     #[cfg(target_os = "macos")]

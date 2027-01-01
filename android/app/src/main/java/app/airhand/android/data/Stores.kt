@@ -214,6 +214,8 @@ data class Settings(
     val dropOriginalQuality: Boolean = false,
     /** 拍照/相册直传电脑写入剪贴板后自动触发粘贴（Ctrl+V / Cmd+V） */
     val dropAutoPaste: Boolean = false,
+    /** 收到文件时自动直接同意并保存（关闭后在传输列表内联确认，不弹窗） */
+    val dropAutoAccept: Boolean = true,
     /** Android 远控悬浮菜单里是否显示文件传输入口（独立开关，与桌面浮窗互不影响） */
     val transferFloatMenu: Boolean = true,
     /** 是否在 Android 通知栏 / 任务栏固定快捷传文件入口 */
@@ -323,6 +325,7 @@ data class Settings(
         .put("externalKeyboardToRemote", externalKeyboardToRemote)
         .put("dropOriginalQuality", dropOriginalQuality)
         .put("dropAutoPaste", dropAutoPaste)
+        .put("dropAutoAccept", dropAutoAccept)
         .put("transferFloatMenu", transferFloatMenu)
         .put("transferNotificationPinned", transferNotificationPinned)
         .put("quickTransferBackground", quickTransferBackground)
@@ -432,6 +435,7 @@ data class Settings(
                 externalKeyboardToRemote = o.optBoolean("externalKeyboardToRemote", d.externalKeyboardToRemote),
                 dropOriginalQuality = o.optBoolean("dropOriginalQuality", d.dropOriginalQuality),
                 dropAutoPaste = o.optBoolean("dropAutoPaste", d.dropAutoPaste),
+                dropAutoAccept = o.optBoolean("dropAutoAccept", d.dropAutoAccept),
                 transferFloatMenu = o.optBoolean("transferFloatMenu", d.transferFloatMenu),
                 transferNotificationPinned = o.optBoolean("transferNotificationPinned", d.transferNotificationPinned),
                 quickTransferBackground = o.optBoolean("quickTransferBackground", d.quickTransferBackground),

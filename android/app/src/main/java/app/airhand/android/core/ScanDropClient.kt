@@ -220,8 +220,17 @@ class ScanDropClient(private val app: AirhandApp) {
         val id: String, val sender: String, val name: String, val size: Long, val mime: String, val chunks: Int,
         val createdAtMs: Long = android.os.SystemClock.elapsedRealtime(),
     )
+    data class ActiveTransfer(
+        val id: String,
+        val name: String,
+        val size: Long,
+        val transferred: Long,
+        val outgoing: Boolean,
+        val peerName: String,
+    )
     data class State(
         val offers: List<FileInvitation> = emptyList(),
+        val activeTransfers: List<ActiveTransfer> = emptyList(),
         val active: Boolean = false,
         val wsConnected: Boolean = false,
         val baseUrl: String = "",
@@ -394,8 +403,24 @@ class ScanDropClient(private val app: AirhandApp) {
         }
     }
 
+    @Volatile private var lastActivePublishMs = 0L
+
     private fun publishPeers() {
-        _state.value = _state.value.copy(peers = peersMap, offers = transfers.offers.values.toList())
+        val activeList = transfers.incoming.values.map { inc ->
+            ActiveTransfer(
+                id = inc.offer.id,
+                name = inc.offer.name,
+                size = inc.offer.size,
+                transferred = inc.receivedBytes,
+                outgoing = false,
+                peerName = peersMap[inc.offer.sender] ?: inc.offer.sender,
+            )
+        }
+        _state.value = _state.value.copy(
+            peers = peersMap,
+            offers = transfers.offers.values.toList(),
+            activeTransfers = activeList,
+        )
     }
 
     private fun updatePeers(ws: WebSocket, next: Map<String, String>) {
@@ -1074,7 +1099,23 @@ class ScanDropClient(private val app: AirhandApp) {
                         return
                     }
                     if (tid in transfers.offers || transfers.offers.size + transfers.incoming.size >= 64) return
-                    transfers.offers[tid] = FileInvitation(tid, senderId, name, size, mime, totalChunks)
+                    val invite = FileInvitation(tid, senderId, name, size, mime, totalChunks)
+                    if (app.settings.value.dropAutoAccept) {
+                        val incoming = openIncoming(invite)
+                        if (incoming != null) {
+                            transfers.incoming[tid] = incoming
+                            val reply = JSONObject()
+                                .put("type", "file-accept")
+                                .put("transferId", tid)
+                                .put("chunkAcks", true)
+                            if (!sendToPeer(ws, senderId, reply)) {
+                                transfers.incoming.remove(tid)
+                                incoming.discard()
+                            }
+                        }
+                    } else {
+                        transfers.offers[tid] = invite
+                    }
                     publishPeers()
                 }
             }
@@ -1082,7 +1123,7 @@ class ScanDropClient(private val app: AirhandApp) {
                 val tid = obj.optString("transferId")
                 val tr = synchronized(this) {
                     if (activeWs !== ws || transfers.incoming[tid]?.offer?.sender != fromId) return
-                    transfers.incoming.remove(tid) ?: return
+                    (transfers.incoming.remove(tid) ?: return).also { publishPeers() }
                 }
                 val offer = tr.offer
                 try {
@@ -1179,7 +1220,14 @@ class ScanDropClient(private val app: AirhandApp) {
             return
         }
         synchronized(this) {
-            if (transfers.incoming[offer.id] === tr) sendAck(ws, offer.sender, offer.id, frame.chunkIndex, contiguous)
+            if (transfers.incoming[offer.id] === tr) {
+                sendAck(ws, offer.sender, offer.id, frame.chunkIndex, contiguous)
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastActivePublishMs >= 250L) {
+                    lastActivePublishMs = now
+                    publishPeers()
+                }
+            }
         }
     }
 

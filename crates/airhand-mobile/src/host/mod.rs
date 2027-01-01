@@ -13,6 +13,7 @@
 //! 下次启动时带上（[`HostConfig::reclaim`]）取回同一个控制码。
 
 pub mod audio;
+mod fs;
 mod session;
 mod tunnel;
 pub mod video;

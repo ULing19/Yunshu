@@ -193,6 +193,12 @@ fun TunnelToolsDialog(
     }
 
     LaunchedEffect(session) {
+        OtgUsbBridge.ensureHotplugReceiver(ctx)
+        launch {
+            OtgUsbBridge.deviceEvents.collect {
+                otgDevices = OtgUsbBridge.listOtgDevices(ctx)
+            }
+        }
         refreshAll()
         session.tunnelEvents.collect { msg ->
             when (msg.optString("op")) {
@@ -290,7 +296,9 @@ fun TunnelToolsDialog(
                 busyKey = null
                 res.onSuccess { bridge ->
                     val ruleId = session.nextTunnelRuleId()
-                    OtgUsbBridge.registerBridge(ruleId, bridge)
+                    OtgUsbBridge.registerBridge(ruleId, bridge) {
+                        session.removeTunnel(ruleId)
+                    }
                     val ok = session.addReverseTunnel(
                         ruleId = ruleId,
                         remotePort = 0,
@@ -505,7 +513,9 @@ fun TunnelToolsDialog(
                                 otgDevices.forEach { dev ->
                                     val activeRule = rules.firstOrNull {
                                         it.direction == "reverse" &&
-                                            (it.busid == dev.busid || OtgUsbBridge.activeForRule(it.ruleId)?.busid == dev.busid)
+                                            (OtgUsbBridge.activeForRule(it.ruleId)?.let { b ->
+                                                b.deviceName == dev.deviceName || b.deviceKey == dev.deviceKey
+                                            } ?: (it.busid == dev.busid))
                                     }
                                     val sharedToRemote = activeRule != null
                                     Surface(

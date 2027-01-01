@@ -3,7 +3,7 @@ import { IOS } from "../lib/ios";
 // 远端资源管理器弹窗：支持盘符/快捷目录、任意路径直达、上传/下载/新建文件夹/重命名/删除，
 // 以及常见格式（图片、文本/代码/日志/Markdown、PDF、音频、视频）的直接在线预览。
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FsEntry, FsRoot } from "../lib/api";
+import { api, type FsEntry, type FsRoot } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
 import {
@@ -216,6 +216,14 @@ export function RemoteExplorerModal({
       });
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mimeForName(entry.name) });
       await saveDownload(blob, entry.name);
+      void api.scandrop?.recordTransfer?.({
+        outgoing: false,
+        title: entry.name,
+        sizeBytes: bytes.byteLength,
+        srcPath: entry.path,
+        dstPath: "",
+        peerName: target.name,
+      });
       flashStatus(t("explorer.downloaded", { name: entry.name }));
     } catch (e) {
       setListError(errorText(e));
@@ -237,6 +245,14 @@ export function RemoteExplorerModal({
         await link.uploadFile(remotePath, buf, (done, total) => {
           const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 100;
           setBusyTask(t("explorer.uploading", { name: f.name, pct }));
+        });
+        void api.scandrop?.recordTransfer?.({
+          outgoing: true,
+          title: f.name,
+          sizeBytes: buf.byteLength,
+          srcPath: f.name,
+          dstPath: remotePath,
+          peerName: target.name,
         });
       }
       flashStatus(t("explorer.uploaded", { count: list.length }));

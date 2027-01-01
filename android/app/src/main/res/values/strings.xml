@@ -1308,5 +1308,38 @@
     <string name="tunnel_no_rules">No active tunnels yet</string>
     <string name="tunnel_stop">Stop</string>
     <string name="tunnel_copied">Copied to clipboard</string>
+
+    <!-- Dual-pane bidirectional file transfer & auto-accept -->
+    <string name="drop_auto_accept">Auto-accept incoming files</string>
+    <string name="drop_auto_accept_desc">Accept and save incoming files automatically. When off, Accept / Decline buttons appear inline in the transfer list without popups</string>
+    <string name="drop_auto_accept_short">Auto-accept</string>
+    <string name="dp_tab_dual_pane">Dual-Pane</string>
+    <string name="dp_tab_qr_clip">QR &amp; Clipboard</string>
+    <string name="dp_local_storage">This Device</string>
+    <string name="dp_select_device">Select device</string>
+    <string name="dp_all_files_banner">Grant All Files Access to browse local storage and transfer files freely with room devices</string>
+    <string name="dp_grant_access">Grant</string>
+    <string name="dp_send_to_right">Send Right</string>
+    <string name="dp_send_to_left">Send Left</string>
+    <string name="dp_send_selected">Send (%1$d)</string>
+    <string name="dp_need_dest_path">Open a writable folder in the target pane first</string>
+    <string name="dp_queue_title">Transfer List</string>
+    <string name="dp_pause_all">Pause All</string>
+    <string name="dp_resume_all">Resume All</string>
+    <string name="dp_cancel_all">Cancel All</string>
+    <string name="dp_clear_done">Clear Done</string>
+    <string name="dp_st_pending">Pending</string>
+    <string name="dp_st_running">Transferring</string>
+    <string name="dp_st_paused">Paused</string>
+    <string name="dp_st_done">Completed</string>
+    <string name="dp_st_cancelled">Cancelled</string>
+    <string name="dp_st_failed">Failed</string>
+    <string name="dp_accept">Accept</string>
+    <string name="dp_decline">Decline</string>
+    <string name="dp_pause">Pause</string>
+    <string name="dp_resume">Resume</string>
+    <string name="dp_empty_dir">This folder is empty</string>
+    <string name="dp_empty_queue">No active transfers or history yet</string>
+    <string name="dp_root_dir">Root</string>
 </resources>
 

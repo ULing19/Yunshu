@@ -1,39 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { open } from "@tauri-apps/plugin-dialog";
 import { useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
 import { api } from "../lib/api";
-import { openIosUrl, readIosClipboard, shareIosFile, writeIosClipboard } from "../lib/download";
-import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
 import {
-  acquirePreviewQueue,
-  getDevicePreviewStatus,
-  scheduleDevicePreviews,
-  usePreviewRevision,
-} from "../lib/devicePreview";
+  readIosClipboard,
+  writeIosClipboard,
+} from "../lib/download";
+import { applyInvitePayload, scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 import { formatScanDropServerInvite } from "../lib/qrInvite";
-import { fmtBytes } from "../lib/remoteTools";
 import { ScanDropRtcBridge } from "../lib/scandropRtc";
 import {
+  DualPaneFileTransfer,
+  type ActiveBridgeTransfer,
+  type DropHistoryRecord,
+  type IncomingOfferItem,
+} from "./DualPaneFileTransfer";
+import {
   IconClipboard,
-  IconClose,
-  IconCopy,
-  IconDrop,
-  IconExternal,
-  IconFileText,
-  IconFolder,
   IconQr,
   IconRefresh,
-  IconTerminal,
 } from "./Icons";
-import { RemoteExplorerModal } from "./RemoteExplorerModal";
-import { RemoteTerminalModal } from "./RemoteTerminalModal";
-import { useRemoteDevices, useStore } from "../lib/store";
-import { deviceOs, deviceTitle, isSameDevice } from "../lib/devices";
-import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 
 interface ClipboardPreview {
   kind: "none" | "text" | "image" | "files";
@@ -43,76 +32,14 @@ interface ClipboardPreview {
   imageHeight?: number | null;
 }
 
-interface DropRecord {
-  id: number;
-  kind: "url" | "text" | "image" | "file" | "dangerous";
-  title: string;
-  preview: string;
-  path?: string | null;
-  url?: string | null;
-  dangerous: boolean;
-  outgoing?: boolean;
-  timestampMs: number;
-}
-
-interface DownloadOffer {
-  id: string;
-  senderName: string;
-  files: { name: string; size: number }[];
-  totalSize: number;
-}
-
-function DownloadRequest({ offer }: { offer: DownloadOffer }) {
-  const t = useT();
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
-  const decide = async (accept: boolean) => {
-    setPending(true);
-    setError("");
-    try {
-      await invoke("scandrop_decide_download", { id: offer.id, accept });
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setPending(false);
-    }
-  };
-  return (
-    <article className="sd-offer" aria-busy={pending}>
-      <div className="sd-offer-heading">
-        <span className="sd-offer-icon"><IconFileText size={20} aria-hidden="true" /></span>
-        <div className="sd-offer-summary">
-          <strong>{t("drop.offerTitle")}</strong>
-          <span className="sd-offer-sender" title={offer.senderName}>{offer.senderName}</span>
-        </div>
-        <span className="sd-offer-size">{fmtBytes(offer.totalSize)}</span>
-      </div>
-      <ul className="sd-offer-files">
-        {offer.files.map((file, index) => (
-          <li key={index} title={file.name}>{file.name}</li>
-        ))}
-      </ul>
-      {error && <div className="wd-status err" role="alert">{error}</div>}
-      <div className="sd-offer-actions">
-        <button type="button" className="btn btn-sm" disabled={pending} onClick={() => void decide(false)}>{t("drop.declineOffer")}</button>
-        <button type="button" className="btn btn-sm btn-primary" disabled={pending} onClick={() => void decide(true)}>{t("drop.downloadOffer")}</button>
-      </div>
-    </article>
-  );
-}
-
-function DownloadRequests({ snap }: { snap: ScanDropSnapshot }) {
-  if (!snap.incomingTransfers?.length) return null;
-  return (
-    <div className="sd-offers" aria-live="polite">
-      {snap.incomingTransfers.map(offer => <DownloadRequest key={offer.id} offer={offer} />)}
-    </div>
-  );
-}
+type DropRecord = DropHistoryRecord;
+type DownloadOffer = IncomingOfferItem;
 
 interface ScanDropSnapshot {
   roomGeneration?: number;
   incomingTransfers?: DownloadOffer[];
+  activeTransfers?: ActiveBridgeTransfer[];
+  dropAutoAccept?: boolean;
   configured: boolean;
   scandropUrl: string;
   scandropUrlLocked?: boolean;
@@ -138,8 +65,6 @@ interface ScanDropSnapshot {
   autoSendOnJoin: boolean;
   records: DropRecord[];
 }
-
-const USE_NATIVE_FILE_PATHS = api.kind === "desktop" && !IOS && !/Android/i.test(navigator.userAgent);
 
 const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   configured: false,
@@ -395,19 +320,10 @@ export function ScanDropRuntime({ active }: { active: boolean }) {
   return null;
 }
 
-function formatRecordTime(ts: number): string {
-  if (!ts || ts <= 0) return "";
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
-}
-
 /**
- * 内嵌在主窗口「文件快传」页中的设置中心风格面板：
+ * 内嵌在主窗口「文件快传」页中的 UU 风格双栏双向互传与扫码快传面板：
  * - 复用模块级常驻快照订阅与 P2P 桥接，切换页签零重建、零卡顿；
- * - 优先走 Tauri 原生文件拖拽路径直传（scandrop_send_files），避免大文件整包读入 WebView 内存卡死界面。
+ * - 所有接收确认均内联在底部「传输列表」中，不弹独立弹窗。
  */
 export function EmbeddedDropPanel({
   mode = "transfer",
@@ -421,58 +337,7 @@ export function EmbeddedDropPanel({
   const [load, setLoad] = useState<RoomLoad>("loading");
   const [textDraft, setTextDraft] = useState("");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const [recordFilter, setRecordFilter] = useState<"all" | "in" | "out">("all");
-  const [explorerTarget, setExplorerTarget] = useState<RemoteTarget | null>(null);
-  const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
-  const remoteDevices = useRemoteDevices();
-  const sessions = useStore((s) => s.sessions);
-  const online = useStore((s) => s.server.state === "connected");
-  const accountLoggedIn = useStore((s) => !!s.account?.loggedIn);
-  const previewRev = usePreviewRevision();
-
-  const desktopCandidates = useMemo(
-    () =>
-      remoteDevices.filter((d) => {
-        const os = deviceOs(d.os);
-        return os !== "android" && os !== "ios";
-      }),
-    [remoteDevices],
-  );
-  const candidatesSig = desktopCandidates.map((d) => `${d.code}:${d.hostKey ?? ""}`).join("|");
-
-  // 订阅实时在线状态（DevicePresence），确保「远端文件」只展示当前真正在线的远端电脑
-  useEffect(() => {
-    if (desktopCandidates.length === 0) return;
-    const release = acquirePreviewQueue();
-    scheduleDevicePreviews(desktopCandidates, false);
-    return release;
-  }, [candidatesSig, online, accountLoggedIn]);
-
-  // 仅保留当前在线（含活跃会话、中继在线推送、局域网发现）的非本机桌面端，并按公钥/设备名去重
-  const desktopPeers = useMemo(() => {
-    void previewRev;
-    const liveList = desktopCandidates.filter((d) => {
-      if (sessions.some((s) => s.state === "live" && isSameDevice(s, d))) return true;
-      const st = getDevicePreviewStatus(d);
-      return st === "online" || st === "locked";
-    });
-    const out: typeof liveList = [];
-    const seenTitleOs = new Set<string>();
-    for (const d of liveList) {
-      if (out.some((x) => isSameDevice(x, d))) continue;
-      const titleKey = `${deviceTitle(d).trim().toLowerCase()}|${deviceOs(d.os)}`;
-      if (seenTitleOs.has(titleKey)) continue;
-      seenTitleOs.add(titleKey);
-      out.push(d);
-      if (out.length >= 6) break;
-    }
-    return out;
-  }, [desktopCandidates, sessions, previewRev]);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
-  const pairedRef = useRef(false);
 
   const showToast = (msg: string, ms = 2400) => {
     window.clearTimeout(toastTimerRef.current);
@@ -494,100 +359,6 @@ export function EmbeddedDropPanel({
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
   const paired = hasScanDrop || hasRemote;
-  pairedRef.current = paired;
-
-  // 监听 Tauri 原生文件拖放事件（桌面端）：直接把本地文件路径交给 Rust 后台流式发送，避免大文件卡死 WebView2
-  useEffect(() => {
-    if (!USE_NATIVE_FILE_PATHS || mode !== "transfer") return;
-    let alive = true;
-    const unlistenDrop = getCurrentWebviewWindow()
-      .onDragDropEvent((ev) => {
-        if (!alive) return;
-        if (ev.payload.type === "leave") {
-          setDragActive(false);
-          return;
-        }
-        const position = "position" in ev.payload ? ev.payload.position : null;
-        const scale = devicePixelRatio || 1;
-        const inDropZone = position !== null && Boolean(
-          document.elementFromPoint(position.x / scale, position.y / scale)?.closest(".dp-dropzone"),
-        );
-        if (ev.payload.type === "over" || ev.payload.type === "enter") {
-          setDragActive(inDropZone);
-        } else if (ev.payload.type === "drop") {
-          setDragActive(false);
-          if (!inDropZone) return;
-          const paths = ev.payload.paths || [];
-          if (paths.length === 0) return;
-          if (!pairedRef.current) {
-            showToast(t("sd.toastNoPeer"), 3000);
-            return;
-          }
-          showToast(t("sd.toastSending", { count: paths.length }), 4000);
-          void invoke("scandrop_send_files", { paths })
-            .then(() => showToast(t("sd.toastQueuedFiles", { count: paths.length })))
-            .catch((e) => showToast(t("sd.toastSendFail", { err: String(e) }), 3200));
-        }
-      })
-      .catch(() => () => {});
-    return () => {
-      alive = false;
-      void unlistenDrop.then((fn) => fn());
-    };
-  }, [mode, t]);
-
-  const sendFilesList = async (files: File[]) => {
-    if (files.length === 0) return;
-    if (!paired) {
-      showToast(t("sd.toastNoPeer"), 3000);
-      return;
-    }
-    showToast(t("sd.toastSending", { count: files.length }), 4000);
-    let ok = 0;
-    for (const f of files) {
-      try {
-        const buf = await f.arrayBuffer();
-        await invoke("scandrop_send_blob", buf, {
-          headers: {
-            "x-file-name": encodeURIComponent(f.name),
-            "x-file-mime": f.type || "application/octet-stream",
-          },
-        });
-        ok += 1;
-      } catch (e) {
-        showToast(t("sd.toastSendFail", { err: String(e) }), 3000);
-        break;
-      }
-    }
-    if (ok > 0) showToast(t("sd.toastSentFiles", { count: ok }));
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    if (photoInputRef.current) photoInputRef.current.value = "";
-  };
-
-  const chooseFiles = async () => {
-    if (!paired) {
-      showToast(t("sd.toastNoPeer"), 3000);
-      return;
-    }
-    if (USE_NATIVE_FILE_PATHS) {
-      try {
-        const selected = await open({
-          multiple: true,
-          directory: false,
-          title: t("sd.chooseFiles"),
-        });
-        const paths = selected === null ? [] : Array.isArray(selected) ? selected : [selected];
-        if (paths.length === 0) return;
-        showToast(t("sd.toastSending", { count: paths.length }), 4000);
-        await invoke("scandrop_send_files", { paths });
-        showToast(t("sd.toastQueuedFiles", { count: paths.length }));
-      } catch (e) {
-        showToast(t("sd.toastSendFail", { err: String(e) }), 3200);
-      }
-      return;
-    }
-    fileInputRef.current?.click();
-  };
 
   const sendText = async () => {
     const trimmed = textDraft.trim();
@@ -644,10 +415,6 @@ export function EmbeddedDropPanel({
     }
   };
 
-  const visibleRecords = snap.records.filter((r) =>
-    recordFilter === "all" ? true : recordFilter === "out" ? !!r.outgoing : !r.outgoing,
-  );
-
   if (mode === "pair") {
     return (
       <div className="st-stack dp-pair-page">
@@ -664,416 +431,87 @@ export function EmbeddedDropPanel({
   }
 
   return (
-    <div className="dp-studio-wrap">
+    <div className="dp-studio-wrap dp2-page-wrap">
       {busyMsg && <div className="sd-toast dp-floating-toast">{busyMsg}</div>}
-      <div className="dp-studio-grid">
-        {/* 左侧：连接状态、投递与文本输入、剪贴板与在线远端电脑 */}
-        <div className="dp-studio-left">
-          <div className="st-card dp-status-card">
-            <div className="dp-status-hero">
-              <div className="dp-status-left">
-                <div className={`dp-status-orb ${paired ? "live" : snap.wsConnected ? "connecting" : ""}`} aria-hidden="true">
-                  <IconDrop size={18} />
-                </div>
-                <div className="st-row-text">
-                  <div className="dp-status-title-row">
-                    <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
-                    <span className="st-row-title">
-                      {hasRemote && !hasScanDrop
-                        ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
-                        : paired
-                          ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
-                          : t("sd.noPeer")}
-                    </span>
-                  </div>
-                  <div className="dp-status-meta">
-                    {(snap.accountRoom || snap.wsConnected) && (
-                      <span className="dp-meta-pill">
-                        {snap.accountRoom ? t("sd.accountRoomBadge") : t("sd.roomReadyBadge")}
-                      </span>
-                    )}
-                    {snap.p2pConnected && (
-                      <span className="dp-meta-pill ok">
-                        {snap.p2pRoute || "P2P"}
-                      </span>
-                    )}
-                    {snap.peerNames.map((name, index) => (
-                      <span className="dp-meta-pill ok" title={name} key={`${name}-${index}`}>{name}</span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-              {onSwitchMode && (
-                <button
-                  type="button"
-                  className={`btn btn-sm ${paired ? "" : "btn-primary"}`}
-                  onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
-                >
-                  <IconQr size={13} />
-                  <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
-                </button>
-              )}
-            </div>
-          </div>
 
-          <div className="st-card dp-compose-card">
-            {IOS ? (
-              <div className="dp-ios-tile-grid">
-                <button
-                  type="button"
-                  className="dp-ios-tile primary"
-                  disabled={!paired}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <span className="dp-ios-tile-icon blue">
-                    <IconDrop size={19} />
-                  </span>
-                  <span className="dp-ios-tile-label">{t("sd.sendFiles")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="dp-ios-tile"
-                  disabled={!paired}
-                  onClick={() => photoInputRef.current?.click()}
-                >
-                  <span className="dp-ios-tile-icon violet">
-                    <IconFileText size={19} />
-                  </span>
-                  <span className="dp-ios-tile-label">{t("sd.sendPhotos")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="dp-ios-tile"
-                  disabled={!paired}
-                  onClick={() => void sendClipboard()}
-                >
-                  <span className="dp-ios-tile-icon mint">
-                    <IconClipboard size={19} />
-                  </span>
-                  <span className="dp-ios-tile-label">{t("sd.sendClipNow")}</span>
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  style={{ display: "none" }}
-                  onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
-                />
-                <input
-                  ref={photoInputRef}
-                  type="file"
-                  accept="image/*,video/*"
-                  multiple
-                  style={{ display: "none" }}
-                  onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
-                />
-              </div>
-            ) : (
-              <div
-                className={`sd-dropzone dp-dropzone ${dragActive ? "active" : ""} ${paired ? "" : "disabled"}`}
-                role="group"
-                aria-label={t("drop.inlineTitle")}
-                onClick={() => void chooseFiles()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "copy";
-                  if (!dragActive) setDragActive(true);
-                }}
-                onDragLeave={(e) => {
-                  if (e.currentTarget === e.target) setDragActive(false);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragActive(false);
-                  const list = Array.from(e.dataTransfer.files || []);
-                  void sendFilesList(list);
-                }}
-              >
-                <span className="sd-dropzone-icon dp-drop-icon" aria-hidden="true">
-                  <IconDrop size={22} />
-                </span>
-                <div className="sd-dropzone-copy">
-                  <div className="sd-dropzone-title">{t("drop.inlineTitle")}</div>
-                  <div className="sd-dropzone-sub">{t("sd.dropSub")}</div>
-                </div>
-                <div className="dp-drop-btn-row" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={!paired}
-                    onClick={() => void chooseFiles()}
-                  >
-                    <IconDrop size={13} />
-                    <span>{t("sd.chooseFiles")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={snap.clipPreview.kind === "none" || !paired}
-                    onClick={() => void sendClipboard()}
-                  >
-                    <IconClipboard size={13} />
-                    <span>{t("sd.sendClip")}</span>
-                  </button>
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  hidden
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => void sendFilesList(Array.from(e.target.files || []))}
-                />
-              </div>
-            )}
-
-            <div className="dp-compose-sep" />
-
-            <div className="sd-text-row dp-text-composer">
-              <input
-                className="sp-input"
-                value={textDraft}
-                onChange={(e) => setTextDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && paired) void sendText();
-                }}
-                placeholder={t("sd.textPlaceholder")}
-                disabled={!paired}
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={!paired || !textDraft.trim()}
-                onClick={() => void sendText()}
-              >
-                {t("sd.send")}
-              </button>
-            </div>
-          </div>
-
-          {!IOS && (
-            <div className="st-card dp-clip-card">
-              <div className="st-row dp-clip-row">
-                <div className="st-row-text">
-                  <div className="st-row-title">
-                    {t("sd.clipboard")}
-                    <span className="dp-clip-summary" title={snap.clipPreview.summary}>{snap.clipPreview.summary || "—"}</span>
-                  </div>
-                  <div className="st-row-desc">{t("sd.autoSendClip")}</div>
-                </div>
-                <div className="dp-clip-controls">
-                  <input
-                    type="checkbox"
-                    className="switch switch-sm"
-                    checked={snap.autoSendOnJoin}
-                    aria-label={t("sd.autoSendClip")}
-                    onChange={(e) => void invoke("scandrop_set_auto_send", { on: e.target.checked })}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => void invoke("scandrop_refresh_clipboard")}
-                    title={t("sd.clipRefresh")}
-                  >
-                    <IconRefresh size={13} />
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {desktopPeers.length > 0 && (
-            <div className="st-card dp-remote-fs-card">
-              <div className="dp-remote-fs-head">
-                <span className="dp-remote-fs-title">
-                  <IconFolder size={14} />
-                  <span>{t("explorer.title")}</span>
-                </span>
-                <span className="muted small">{t("sd.onlinePeersHint")} · {desktopPeers.length}</span>
-              </div>
-              <div className="dp-remote-fs-grid">
-                {desktopPeers.map((d) => (
-                  <div key={d.code} className="dp-remote-fs-item">
-                    <button
-                      type="button"
-                      className="dp-remote-fs-main"
-                      onClick={() => setExplorerTarget(targetFromDevice(d))}
-                    >
-                      <span className="dp-remote-fs-badge">
-                        <IconFolder size={14} />
-                      </span>
-                      <span className="dp-remote-fs-meta">
-                        <strong className="ellipsis">
-                          <span className="dp-peer-dot" aria-hidden="true" />
-                          {deviceTitle(d)}
-                        </strong>
-                        <span className="ellipsis muted">{d.os || d.code}</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={t("terminal.title")}
-                      onClick={() => setTerminalTarget({ target: targetFromDevice(d) })}
-                    >
-                      <IconTerminal size={13} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
+      {/* Compact top bar: ScanDrop room status + quick text/clipboard send */}
+      <div className="dp2-quickbar">
+        <div className="dp2-quick-status">
+          <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
+          <span className="small ellipsis">
+            {hasRemote && !hasScanDrop
+              ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+              : paired
+                ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
+                : t("sd.noPeer")}
+          </span>
+          {snap.p2pConnected && (
+            <span className="dp-meta-pill ok">{snap.p2pRoute || "P2P"}</span>
           )}
         </div>
-
-        {/* 接收邀请与传输记录 */}
-        <div className="dp-studio-right">
-          <DownloadRequests snap={snap} />
-          <div className="st-card dp-history-card">
-            <div className="dp-history-head">
-              <div className="dp-history-title-wrap">
-                <strong>{t("sd.recent", { count: visibleRecords.length })}</strong>
-              </div>
-              <div className="dp-history-tools">
-                {snap.records.length > 0 && (
-                  <div
-                    className="segmented dp-filter-seg sliding"
-                    style={
-                      {
-                        "--seg-count": 3,
-                        "--seg-idx": recordFilter === "all" ? 0 : recordFilter === "in" ? 1 : 2,
-                      } as React.CSSProperties
-                    }
-                  >
-                    <span className="seg-thumb" aria-hidden="true" />
-                    {(["all", "in", "out"] as const).map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        className={recordFilter === f ? "active" : ""}
-                        onClick={() => setRecordFilter(f)}
-                      >
-                        {t(f === "all" ? "sd.filterAll" : f === "in" ? "sd.filterIn" : "sd.filterOut")}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {snap.records.length > 0 && (
-                  <button
-                    type="button"
-                    className="text-btn sd-clear-btn"
-                    onClick={() => void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600))}
-                  >
-                    {t("sd.clearRecords")}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="dp-history-body">
-              {visibleRecords.length === 0 ? (
-                <div className="dp-empty-records">
-                  <span className="dp-empty-orb">
-                    <IconDrop size={20} />
-                  </span>
-                  <span className="muted small">{t("sd.emptyRecords")}</span>
-                </div>
-              ) : (
-                visibleRecords.map((rec) => (
-                  <div key={rec.id} className={`st-row dp-rec-row ${rec.dangerous ? "danger" : ""}`}>
-                    <span className={`dp-rec-kind ${rec.outgoing ? "out" : "in"}`} aria-hidden="true">
-                      {rec.kind === "url" ? (
-                        <IconExternal size={14} />
-                      ) : rec.kind === "text" ? (
-                        <IconClipboard size={14} />
-                      ) : (
-                        <IconFileText size={14} />
-                      )}
-                    </span>
-                    <div className="dp-rec-main">
-                      <div className="sd-rec-top">
-                        <span className={`sd-rec-tag ${rec.outgoing ? "out" : "in"}`}>
-                          {rec.outgoing ? t("sd.tagOut") : t("sd.tagIn")}
-                        </span>
-                        <span className="sd-rec-title ellipsis">{rec.title}</span>
-                        {rec.timestampMs > 0 && (
-                          <span className="dp-rec-time">{formatRecordTime(rec.timestampMs)}</span>
-                        )}
-                      </div>
-                      <div className="sd-rec-preview ellipsis">{rec.preview}</div>
-                    </div>
-                    <div className="sd-rec-actions">
-                      {rec.url && (
-                        <button
-                          type="button"
-                          className="chip-btn"
-                          onClick={() =>
-                            void (IOS ? openIosUrl(rec.url!) : invoke("scandrop_open_url", { url: rec.url }))
-                          }
-                        >
-                          <IconExternal size={11} />
-                          <span>{t("sd.openUrl")}</span>
-                        </button>
-                      )}
-                      {rec.path && !rec.dangerous && (
-                        <button
-                          type="button"
-                          className="chip-btn"
-                          onClick={() =>
-                            void (IOS ? shareIosFile(rec.path!) : invoke("scandrop_open_file", { path: rec.path }))
-                          }
-                        >
-                          <span>{t(IOS ? "sd.shareFile" : "sd.openFile")}</span>
-                        </button>
-                      )}
-                      {rec.path && !IOS && (
-                        <button
-                          type="button"
-                          className="chip-btn"
-                          onClick={() => void invoke("scandrop_open_folder", { path: rec.path })}
-                        >
-                          <span>{t("sd.openFolder")}</span>
-                        </button>
-                      )}
-                      {!rec.dangerous && (!IOS || !rec.path) && (
-                        <button type="button" className="chip-btn" onClick={() => void copyRecord(rec)}>
-                          <IconCopy size={11} />
-                          <span>{t("sd.copy")}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t("sd.removeRecord")}
-                        onClick={() => void invoke("scandrop_remove_record", { id: rec.id })}
-                      >
-                        <IconClose size={12} />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+        <div className="dp2-quick-send">
+          <input
+            className="sp-input dp2-quick-input"
+            value={textDraft}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && paired) void sendText();
+            }}
+            placeholder={t("sd.textPlaceholder")}
+            disabled={!paired}
+          />
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!paired || !textDraft.trim()}
+            onClick={() => void sendText()}
+          >
+            {t("sd.send")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!paired || (!IOS && snap.clipPreview.kind === "none")}
+            onClick={() => void sendClipboard()}
+            title={t("sd.sendClip")}
+          >
+            <IconClipboard size={13} />
+            <span>{t("sd.sendClip")}</span>
+          </button>
+          {onSwitchMode && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onSwitchMode(snap.configured ? "pair" : "settings")}
+            >
+              <IconQr size={13} />
+              <span>{snap.configured ? t("sd.tabPair") : t("sd.goConfig")}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {explorerTarget && (
-        <RemoteExplorerModal
-          target={explorerTarget}
-          onClose={() => setExplorerTarget(null)}
-          onOpenTerminal={(cwd) => {
-            const tgt = explorerTarget;
-            setExplorerTarget(null);
-            setTerminalTarget({ target: tgt, cwd });
-          }}
-        />
-      )}
-      {terminalTarget && (
-        <RemoteTerminalModal
-          target={terminalTarget.target}
-          initialCwd={terminalTarget.cwd}
-          onClose={() => setTerminalTarget(null)}
-        />
-      )}
+      {/* Primary UU-style Dual-Pane Bidirectional File Transfer & Unified Queue */}
+      <DualPaneFileTransfer
+        incomingOffers={snap.incomingTransfers ?? []}
+        activeBridgeTransfers={snap.activeTransfers ?? []}
+        records={snap.records}
+        autoAccept={snap.dropAutoAccept !== false}
+        onToggleAutoAccept={(on) => {
+          void api.scandrop?.setAutoAccept?.(on).catch((e) => showToast(String(e), 2800));
+        }}
+        onDecideOffer={(id, accept) => {
+          void invoke("scandrop_decide_download", { id, accept }).catch((e) => showToast(String(e), 2800));
+        }}
+        onClearRecords={() => {
+          void invoke("scandrop_clear_records").then(() => showToast(t("sd.toastCleared"), 1600));
+        }}
+        onRemoveRecord={(id) => {
+          void invoke("scandrop_remove_record", { id });
+        }}
+        onCopyRecord={(rec) => void copyRecord(rec)}
+        onNotify={(msg) => showToast(msg)}
+      />
     </div>
   );
 }

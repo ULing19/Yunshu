@@ -151,6 +151,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.TransferHistory
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.LocalAirhandDark
@@ -297,13 +298,13 @@ private fun FullScreenModalContainer(
     }
 }
 
-private const val FS_CHUNK = 192 * 1024
+internal const val FS_CHUNK = 192 * 1024
 private const val PREVIEW_TEXT_LIMIT = 512 * 1024L
 private const val PREVIEW_MEDIA_LIMIT = 24 * 1024 * 1024L
 private const val TERM_MAX_CHARS = 100_000
 
 internal data class RemoteFsRoot(val label: String, val path: String, val kind: String)
-private data class RemoteFsEntry(
+internal data class RemoteFsEntry(
     val name: String,
     val path: String,
     val isDir: Boolean,
@@ -333,19 +334,19 @@ private fun previewKindFor(name: String): AndroidPreviewKind? {
     return null
 }
 
-private fun fmtSize(n: Long): String = when {
+internal fun fmtSize(n: Long): String = when {
     n < 1024L -> "$n B"
     n < 1024L * 1024L -> "${"%.1f".format(n / 1024.0)} KB"
     n < 1024L * 1024L * 1024L -> "${"%.1f".format(n / (1024.0 * 1024.0))} MB"
     else -> "${"%.2f".format(n / (1024.0 * 1024.0 * 1024.0))} GB"
 }
 
-private fun joinPath(dir: String, name: String, sep: String): String {
+internal fun joinPath(dir: String, name: String, sep: String): String {
     if (dir.isEmpty()) return name
     return if (dir.endsWith("/") || dir.endsWith("\\")) "$dir$name" else "$dir$sep$name"
 }
 
-private class ToolLinkHandle(
+internal class ToolLinkHandle(
     val session: RemoteSession,
     val owned: Boolean,
 ) {
@@ -457,7 +458,7 @@ private class ToolLinkHandle(
     }
 }
 
-private suspend fun acquireToolLink(app: AirhandApp, device: SavedDevice): Result<ToolLinkHandle> =
+internal suspend fun acquireToolLink(app: AirhandApp, device: SavedDevice): Result<ToolLinkHandle> =
     withContext(Dispatchers.IO) {
         val cur = app.session.value
         val sameLive = cur != null &&
@@ -593,6 +594,19 @@ fun RemoteExplorerDialog(
                 val uri = withContext(Dispatchers.IO) {
                     ClipFiles.saveStreamToDownloads(ctx, emptyList(), entry.name) { it.write(bytes) }
                 } ?: error("save failed")
+                TransferHistory.record(
+                    kind = if (ClipFiles.isImageFilename(entry.name)) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                    outgoing = false,
+                    title = entry.name,
+                    preview = TransferHistory.formatSize(bytes.size.toLong()),
+                    source = TransferHistory.Source.REMOTE,
+                    savedUri = uri.toString(),
+                    mimeType = ClipFiles.inferMimeType(entry.name),
+                    sizeBytes = bytes.size.toLong(),
+                    srcPath = entry.path,
+                    dstPath = uri.toString(),
+                    peerName = device.title().ifBlank { Code.format(device.code) },
+                )
                 Toast.makeText(ctx, ctx.getString(R.string.explorer_downloaded, entry.name), Toast.LENGTH_SHORT).show()
                 if (openAfter) {
                     if (!ClipFiles.openUri(ctx, uri.toString())) {
@@ -691,10 +705,24 @@ fun RemoteExplorerDialog(
                         ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
                     }
                     busyText = "$name 0%"
-                    h.uploadBytes(joinPath(cwd, name, sep), bytes) { done, total ->
+                    val targetPath = joinPath(cwd, name, sep)
+                    h.uploadBytes(targetPath, bytes) { done, total ->
                         val pct = if (total > 0) ((done * 100L) / total).toInt().coerceIn(0, 100) else 100
                         scope.launch(Dispatchers.Main) { busyText = "$name $pct%" }
                     }
+                    TransferHistory.record(
+                        kind = if (ClipFiles.isImageFilename(name)) TransferHistory.Kind.IMAGE else TransferHistory.Kind.FILE,
+                        outgoing = true,
+                        title = name,
+                        preview = TransferHistory.formatSize(bytes.size.toLong()),
+                        source = TransferHistory.Source.REMOTE,
+                        savedUri = uri.toString(),
+                        mimeType = ClipFiles.inferMimeType(name),
+                        sizeBytes = bytes.size.toLong(),
+                        srcPath = uri.toString(),
+                        dstPath = targetPath,
+                        peerName = device.title().ifBlank { Code.format(device.code) },
+                    )
                     uploaded++
                 }
                 Toast.makeText(ctx, ctx.getString(R.string.explorer_uploaded, uploaded), Toast.LENGTH_SHORT).show()

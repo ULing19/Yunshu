@@ -605,6 +605,146 @@ pub fn unbind_usb_device(busid: &str) {
     let _ = busid;
 }
 
+/// 已挂载的 `usbip-win2` / Linux `vhci` 虚拟端口记录
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedUsbIpPort {
+    pub port: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub host: String,
+    pub tcp_port: u16,
+    pub busid: String,
+}
+
+/// 解析 `usbip port` 输出，提取所有已导入端口（支持 `Port 01:` + `(xxxx:yyyy)` + `-> usbip://host[:port]/busid`）
+pub fn parse_usbip_ports(stdout: &str) -> Vec<AttachedUsbIpPort> {
+    let mut out = Vec::new();
+    let mut cur_port: Option<String> = None;
+    let mut cur_vid: u16 = 0;
+    let mut cur_pid: u16 = 0;
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.to_ascii_lowercase().starts_with("port ")
+            && let Some(p) = extract_attached_port(line)
+        {
+            cur_port = Some(p);
+            cur_vid = 0;
+            cur_pid = 0;
+            continue;
+        }
+        let Some(ref port) = cur_port else {
+            continue;
+        };
+        if let Some(open) = line.rfind('(')
+            && let Some(close) = line[open + 1..].find(')')
+        {
+            let inner = &line[open + 1..open + 1 + close];
+            if let Some((vh, ph)) = inner.split_once(':')
+                && vh.len() == 4
+                && ph.len() == 4
+                && let (Ok(v), Ok(p)) = (u16::from_str_radix(vh, 16), u16::from_str_radix(ph, 16))
+            {
+                cur_vid = v;
+                cur_pid = p;
+                continue;
+            }
+        }
+        if let Some(idx) = line.find("usbip://") {
+            let rest = &line[idx + 8..];
+            if let Some((authority, busid_raw)) = rest.split_once('/') {
+                let busid = busid_raw.split_whitespace().next().unwrap_or("").trim();
+                let (host, tcp_port) = if let Some((h, ps)) = authority.rsplit_once(':') {
+                    (h.trim(), ps.trim().parse::<u16>().unwrap_or(USBIP_DEFAULT_PORT))
+                } else {
+                    (authority.trim(), USBIP_DEFAULT_PORT)
+                };
+                if !host.is_empty() && !busid.is_empty() {
+                    out.push(AttachedUsbIpPort {
+                        port: port.clone(),
+                        vid: cur_vid,
+                        pid: cur_pid,
+                        host: host.to_string(),
+                        tcp_port,
+                        busid: busid.to_string(),
+                    });
+                    cur_port = None;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 停止 `usbip-win2` 内核对某远端设备的后台自动重连尝试（避免拔线/取消共享后疯狂重连与重复挂载）
+pub fn stop_usbip_attach_attempts(bind_host: &str, tcp_port: u16, busid: &str) {
+    let host = if bind_host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        bind_host.trim()
+    };
+    #[cfg(windows)]
+    if let Some(bin) = usbip_client_bin() {
+        let port_s = tcp_port.to_string();
+        let args = if tcp_port == USBIP_DEFAULT_PORT {
+            vec!["attach", "-x", "-r", host, "-b", busid]
+        } else {
+            vec!["--tcp-port", &port_s, "attach", "-x", "-r", host, "-b", busid]
+        };
+        if let Some((ok, stdout, stderr)) = run_quiet(&bin, &args)
+            && !ok
+        {
+            let lower = format!("{stdout} {stderr}").to_ascii_lowercase();
+            if lower.contains("access") || lower.contains("privilege") || lower.contains("denied") || lower.contains("admin") {
+                let _ = run_elevated_windows(&bin, &args);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (host, tcp_port, busid);
+}
+
+#[cfg(windows)]
+fn list_attached_usb_ports(bin: &str) -> Vec<AttachedUsbIpPort> {
+    run_quiet(bin, &["port"])
+        .map(|(_, stdout, _)| parse_usbip_ports(&stdout))
+        .unwrap_or_default()
+}
+
+/// 卸载所有与 `(bind_host, tcp_port, busid)` 匹配的本地回环虚拟端口，并停止自动重连
+pub fn detach_matching_usb_ports(bind_host: &str, tcp_port: u16, busid: &str) {
+    let host = if bind_host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        bind_host.trim()
+    };
+    stop_usbip_attach_attempts(host, tcp_port, busid);
+    #[cfg(windows)]
+    if let Some(bin) = usbip_client_bin() {
+        let matches: Vec<String> = list_attached_usb_ports(&bin)
+            .into_iter()
+            .filter(|p| {
+                (p.host == host && p.tcp_port == tcp_port)
+                    || (p.host.starts_with("127.0.0.") && p.busid == busid)
+            })
+            .map(|p| p.port)
+            .collect();
+        for p in matches {
+            detach_usb_device(&p);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (host, tcp_port, busid);
+}
+
+/// 完整清理某条 USB/IP 共享目标（停止重连 + 按已知端口号卸载 + 扫描清理同目标残留端口）
+pub fn detach_usb_target(bind_host: &str, tcp_port: u16, busid: &str, port_num: Option<&str>) {
+    stop_usbip_attach_attempts(bind_host, tcp_port, busid);
+    if let Some(p) = port_num {
+        detach_usb_device(p);
+    }
+    detach_matching_usb_ports(bind_host, tcp_port, busid);
+}
+
 /// 将本机回环隧道上的远端 USB/IP 设备挂载为本机原生 USB 外设（返回已挂载的虚拟端口号以便卸载）
 pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<Option<String>> {
     let host = if bind_host.trim().is_empty() {
@@ -617,6 +757,8 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
         let Some(bin) = usbip_client_bin() else {
             bail!("未检测到 usbip-win2 客户端驱动（请在电脑端云枢点击「一键安装 usbip-win2」或运行 `winget install -e --id vadimgrn.usbip-win2`）。");
         };
+        // 挂载前先清理同目标/同 busid 的历史残留虚拟端口，杜绝重新插拔或重连叠出 H:/I:/J: 幽灵盘
+        detach_matching_usb_ports(host, tcp_port, busid);
         let port_s = tcp_port.to_string();
         let args = if tcp_port == USBIP_DEFAULT_PORT {
             vec!["attach", "-r", host, "-b", busid, "--terse", "--once"]
@@ -645,14 +787,15 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
             let lower = detail.to_ascii_lowercase();
             if lower.contains("access") || lower.contains("privilege") || lower.contains("denied") || lower.contains("admin") {
                 if run_elevated_windows(&bin, &args) {
-                    let port_num = find_attached_port_by_busid(&bin, busid);
+                    let port_num = find_attached_port_by_busid(&bin, host, tcp_port, busid);
                     info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows via elevation");
                     return Ok(port_num);
                 }
             }
             bail!("usbip attach 失败: {detail}");
         }
-        let port_num = extract_attached_port(&stdout).or_else(|| find_attached_port_by_busid(&bin, busid));
+        let port_num = extract_attached_port(&stdout)
+            .or_else(|| find_attached_port_by_busid(&bin, host, tcp_port, busid));
         info!(host, tcp_port, busid, ?port_num, "attached remote USB/IP device on Windows");
         Ok(port_num)
     }
@@ -682,7 +825,25 @@ pub fn attach_usb_device(bind_host: &str, tcp_port: u16, busid: &str) -> Result<
 pub fn detach_usb_device(port_num: &str) {
     #[cfg(windows)]
     if let Some(bin) = usbip_client_bin() {
-        let _ = run_quiet(&bin, &["detach", "-p", port_num]);
+        let mut ok = false;
+        let mut detail = String::new();
+        if let Some((s, stdout, stderr)) = run_quiet(&bin, &["detach", "-p", port_num]) {
+            ok = s;
+            detail = if stderr.trim().is_empty() { stdout } else { stderr };
+        }
+        if !ok {
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("not in use") || lower.contains("invalid") || lower.contains("no device") {
+                return;
+            }
+            if run_elevated_windows(&bin, &["detach", "-p", port_num]) {
+                info!(port_num, "detached remote USB/IP port on Windows via elevation");
+                return;
+            }
+            tracing::warn!(port_num, detail = %detail.trim(), "usbip detach failed");
+        } else {
+            info!(port_num, "detached remote USB/IP port on Windows");
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -715,17 +876,14 @@ fn extract_attached_port(text: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn find_attached_port_by_busid(bin: &str, busid: &str) -> Option<String> {
-    let (_, stdout, _) = run_quiet(bin, &["port"])?;
-    let mut cur_port: Option<String> = None;
-    for line in stdout.lines() {
-        if let Some(p) = extract_attached_port(line) {
-            cur_port = Some(p);
-        } else if line.contains(busid) && cur_port.is_some() {
-            return cur_port;
-        }
-    }
-    None
+fn find_attached_port_by_busid(bin: &str, host: &str, tcp_port: u16, busid: &str) -> Option<String> {
+    let ports = list_attached_usb_ports(bin);
+    ports
+        .iter()
+        .rev()
+        .find(|p| p.host == host && p.tcp_port == tcp_port && p.busid == busid)
+        .or_else(|| ports.iter().rev().find(|p| p.busid == busid))
+        .map(|p| p.port.clone())
 }
 
 #[cfg(test)]
@@ -756,5 +914,36 @@ GUID                                  DEVICE
         assert_eq!(extract_attached_port("2\r\n").as_deref(), Some("2"));
         assert_eq!(extract_attached_port("Port 01: <Port in Use>").as_deref(), Some("01"));
         assert_eq!(classify_usb_kind(0x06cb, 0x00f0, "USB 06cb:00f0").as_deref(), Some("biometric"));
+    }
+
+    #[test]
+    fn parses_usbip_ports_multi_entry() {
+        let sample = "\
+Imported USB devices
+====================
+Port 01: device in use at Full Speed(12Mbps)
+         Synaptics, Inc. : unknown product (06cb:00f0)
+           -> usbip://127.0.0.1:3240/1-1
+           -> remote bus/dev: 001/1006
+Port 02: device in use at High Speed(480Mbps)
+         unknown vendor : unknown product (346d:5678)
+           -> usbip://127.0.0.2:3240/1-2
+Port 03: device in use at High Speed(480Mbps)
+         unknown vendor : unknown product (346d:5678)
+           -> usbip://127.0.0.2/1-8
+";
+        let ports = parse_usbip_ports(sample);
+        assert_eq!(ports.len(), 3);
+        assert_eq!(ports[0].port, "01");
+        assert_eq!((ports[0].vid, ports[0].pid), (0x06cb, 0x00f0));
+        assert_eq!(ports[0].host, "127.0.0.1");
+        assert_eq!(ports[0].tcp_port, 3240);
+        assert_eq!(ports[0].busid, "1-1");
+        assert_eq!(ports[1].port, "02");
+        assert_eq!(ports[1].host, "127.0.0.2");
+        assert_eq!(ports[1].busid, "1-2");
+        assert_eq!(ports[2].port, "03");
+        assert_eq!(ports[2].tcp_port, 3240);
+        assert_eq!(ports[2].busid, "1-8");
     }
 }

@@ -1204,7 +1204,14 @@ async fn import_share_config(
     if let Some(sd) = cfg.scandrop {
         if let Some(url) = sd.url {
             let cur = config::drop_settings();
-            scandrop_save_settings(app, url, cur.scandrop_hotkey, Some(cur.scandrop_float_enabled), cur.drop_temp_days)
+            scandrop_save_settings(
+                app,
+                url,
+                cur.scandrop_hotkey,
+                Some(cur.scandrop_float_enabled),
+                cur.drop_temp_days,
+                Some(cur.drop_auto_accept),
+            )
                 .await
                 .map_err(Problem::failed)?;
             scandrop_updated = true;
@@ -2912,6 +2919,9 @@ pub fn run() {
             update_set_auto_check,
             scandrop_state,
             scandrop_decide_download,
+            scandrop_set_auto_accept,
+            drop_record_transfer,
+            local_fs_call,
             scandrop_ensure_room,
             scandrop_join_room,
             peer_direct_hints,
@@ -3550,6 +3560,7 @@ async fn apply_drop_settings(
     scandrop_hotkey: String,
     scandrop_float_enabled: bool,
     drop_temp_days: u32,
+    drop_auto_accept: bool,
 ) -> Result<(), String> {
     let prev = config::drop_settings();
     let effective_url = if config::addresses_locked() {
@@ -3581,6 +3592,7 @@ async fn apply_drop_settings(
                 &scandrop_hotkey,
                 scandrop_float_enabled,
                 drop_temp_days,
+                drop_auto_accept,
             );
             if let Some(Hosting::Service(link)) =
                 &app.state::<AppState>().services.lock().unwrap().host
@@ -3590,6 +3602,7 @@ async fn apply_drop_settings(
                     scandrop_hotkey: scandrop_hotkey.clone(),
                     scandrop_float_enabled,
                     drop_temp_days,
+                    drop_auto_accept,
                 });
             }
         }
@@ -3597,7 +3610,13 @@ async fn apply_drop_settings(
         let u = scandrop_url.clone();
         let hk = scandrop_hotkey.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            config::save_drop_settings(&u, &hk, scandrop_float_enabled, drop_temp_days)
+            config::save_drop_settings(
+                &u,
+                &hk,
+                scandrop_float_enabled,
+                drop_temp_days,
+                drop_auto_accept,
+            )
         })
         .await
         .map_err(|e| format!("{e:#}"))?
@@ -3625,6 +3644,243 @@ async fn scandrop_decide_download(id: String, accept: bool) -> Result<(), String
     tauri::async_runtime::spawn_blocking(move || {
         if accept { scandrop::accept_incoming_transfer(&id) } else { scandrop::decline_incoming_transfer(&id) }
     }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn scandrop_set_auto_accept(app: AppHandle, on: bool) -> Result<(), String> {
+    let cur = config::drop_settings();
+    let res = apply_drop_settings(
+        &app,
+        cur.scandrop_url,
+        cur.scandrop_hotkey,
+        cur.scandrop_float_enabled,
+        cur.drop_temp_days,
+        on,
+    )
+    .await;
+    app.state::<AppState>().hub.send_modify(|_| {});
+    res
+}
+
+#[tauri::command]
+async fn drop_record_transfer(
+    outgoing: bool,
+    title: String,
+    size_bytes: u64,
+    src_path: String,
+    dst_path: String,
+    peer_name: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let kind = if drop_sink::is_supported_image_name(&title) {
+            drop_sink::DropKind::Image
+        } else {
+            drop_sink::DropKind::File
+        };
+        let local_path = if outgoing {
+            (!src_path.is_empty()).then(|| std::path::PathBuf::from(&src_path))
+        } else {
+            (!dst_path.is_empty()).then(|| std::path::PathBuf::from(&dst_path))
+        };
+        let preview = if outgoing {
+            format!("已发送到 {}", peer_name.as_deref().unwrap_or("对端"))
+        } else {
+            format!("来自 {}", peer_name.as_deref().unwrap_or("对端"))
+        };
+        drop_sink::record_transfer(
+            kind,
+            outgoing,
+            title,
+            preview,
+            local_path,
+            Some(size_bytes),
+            (!src_path.is_empty()).then_some(src_path),
+            (!dst_path.is_empty()).then_some(dst_path),
+            peer_name.filter(|s| !s.is_empty()),
+        );
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn local_fs_call(req: airhand_proto::remote::FsReq) -> airhand_proto::remote::FsResp {
+    #[cfg(not(target_os = "ios"))]
+    {
+        tokio::task::spawn_blocking(move || host::fs::handle_fs(req))
+            .await
+            .unwrap_or_else(|e| airhand_proto::remote::FsResp::Err {
+                message: e.to_string(),
+            })
+    }
+    #[cfg(target_os = "ios")]
+    {
+        tokio::task::spawn_blocking(move || ios_local_fs_call(req))
+            .await
+            .unwrap_or_else(|e| airhand_proto::remote::FsResp::Err {
+                message: e.to_string(),
+            })
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn ios_local_fs_call(req: airhand_proto::remote::FsReq) -> airhand_proto::remote::FsResp {
+    use airhand_proto::remote::{FS_MAX_CHUNK, FsEntry, FsReq, FsResp, FsRoot};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let docs = dirs::document_dir().unwrap_or_else(|| drop_sink::downloads_root());
+    let yunshu = drop_sink::downloads_root();
+    let _ = std::fs::create_dir_all(&yunshu);
+    let mtime_ms = |m: &std::fs::Metadata| {
+        m.modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+    };
+    let roots = || {
+        vec![
+            FsRoot {
+                label: "Yunshu".into(),
+                path: yunshu.to_string_lossy().into_owned(),
+                kind: "shortcut".into(),
+            },
+            FsRoot {
+                label: "Documents".into(),
+                path: docs.to_string_lossy().into_owned(),
+                kind: "drive".into(),
+            },
+        ]
+    };
+    match req {
+        FsReq::Roots => FsResp::Roots {
+            roots: roots(),
+            home: yunshu.to_string_lossy().into_owned(),
+            sep: "/".into(),
+        },
+        FsReq::List { path } => {
+            if path.trim().is_empty() {
+                let entries = roots()
+                    .into_iter()
+                    .map(|r| FsEntry {
+                        name: r.label,
+                        path: r.path,
+                        is_dir: true,
+                        size: 0,
+                        mtime: None,
+                    })
+                    .collect();
+                return FsResp::Listing {
+                    path: String::new(),
+                    parent: None,
+                    entries,
+                };
+            }
+            let target = std::path::PathBuf::from(&path);
+            let Ok(rd) = std::fs::read_dir(&target) else {
+                return FsResp::Err {
+                    message: format!("cannot read {}", target.display()),
+                };
+            };
+            let mut entries = Vec::new();
+            for item in rd.flatten().take(4000) {
+                let p = item.path();
+                let meta = std::fs::metadata(&p).ok();
+                let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+                entries.push(FsEntry {
+                    name: item.file_name().to_string_lossy().into_owned(),
+                    path: p.to_string_lossy().into_owned(),
+                    is_dir,
+                    size: if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) },
+                    mtime: meta.as_ref().and_then(mtime_ms),
+                });
+            }
+            entries.sort_by(|a, b| {
+                b.is_dir
+                    .cmp(&a.is_dir)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+            let parent = target.parent().map(|p| p.to_string_lossy().into_owned());
+            FsResp::Listing {
+                path,
+                parent,
+                entries,
+            }
+        }
+        FsReq::Read { path, offset, len } => {
+            let want = (len as usize).clamp(1, FS_MAX_CHUNK);
+            let mut file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => return FsResp::Err { message: format!("{path}: {e}") },
+            };
+            let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+            if offset >= total {
+                return FsResp::Data { data: Vec::new(), offset, total, eof: true };
+            }
+            if let Err(e) = file.seek(SeekFrom::Start(offset)) {
+                return FsResp::Err { message: e.to_string() };
+            }
+            let to_read = want.min((total - offset) as usize);
+            let mut buf = vec![0u8; to_read];
+            let mut filled = 0;
+            while filled < to_read {
+                match file.read(&mut buf[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(e) => return FsResp::Err { message: e.to_string() },
+                }
+            }
+            buf.truncate(filled);
+            let eof = offset + filled as u64 >= total || filled == 0;
+            FsResp::Data { data: buf, offset, total, eof }
+        }
+        FsReq::Write { path, offset, data, truncate } => {
+            let p = std::path::Path::new(&path);
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let mut file = match std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(truncate && offset == 0)
+                .open(p)
+            {
+                Ok(f) => f,
+                Err(e) => return FsResp::Err { message: format!("{path}: {e}") },
+            };
+            if offset > 0 && let Err(e) = file.seek(SeekFrom::Start(offset)) {
+                return FsResp::Err { message: e.to_string() };
+            }
+            if let Err(e) = file.write_all(&data) {
+                return FsResp::Err { message: e.to_string() };
+            }
+            FsResp::Ok { written: data.len() as u64 }
+        }
+        FsReq::Mkdir { path } => match std::fs::create_dir_all(&path) {
+            Ok(()) => FsResp::Ok { written: 0 },
+            Err(e) => FsResp::Err { message: format!("{path}: {e}") },
+        },
+        FsReq::Delete { path } => {
+            let p = std::path::Path::new(&path);
+            let res = match std::fs::symlink_metadata(p) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+                Ok(_) => std::fs::remove_file(p),
+                Err(e) => Err(e),
+            };
+            match res {
+                Ok(()) => FsResp::Ok { written: 0 },
+                Err(e) => FsResp::Err { message: format!("{path}: {e}") },
+            }
+        }
+        FsReq::Rename { from, to } => match std::fs::rename(&from, &to) {
+            Ok(()) => FsResp::Ok { written: 0 },
+            Err(e) => FsResp::Err { message: e.to_string() },
+        },
+        FsReq::Snapshot { .. } => FsResp::Snapshot {
+            data: Vec::new(),
+            width: 0,
+            height: 0,
+            locked: false,
+        },
+    }
 }
 
 #[tauri::command]
@@ -3681,6 +3937,7 @@ async fn scandrop_set_float_enabled(app: AppHandle, enabled: bool) -> Result<(),
         cur.scandrop_hotkey,
         enabled,
         cur.drop_temp_days,
+        cur.drop_auto_accept,
     )
     .await;
     app.state::<AppState>().hub.send_modify(|_| {});
@@ -3694,9 +3951,20 @@ async fn scandrop_save_settings(
     scandrop_hotkey: String,
     scandrop_float_enabled: Option<bool>,
     drop_temp_days: u32,
+    drop_auto_accept: Option<bool>,
 ) -> Result<(), String> {
-    let enabled = scandrop_float_enabled.unwrap_or_else(|| config::drop_settings().scandrop_float_enabled);
-    let res = apply_drop_settings(&app, scandrop_url, scandrop_hotkey, enabled, drop_temp_days).await;
+    let cur = config::drop_settings();
+    let enabled = scandrop_float_enabled.unwrap_or(cur.scandrop_float_enabled);
+    let auto_accept = drop_auto_accept.unwrap_or(cur.drop_auto_accept);
+    let res = apply_drop_settings(
+        &app,
+        scandrop_url,
+        scandrop_hotkey,
+        enabled,
+        drop_temp_days,
+        auto_accept,
+    )
+    .await;
     app.state::<AppState>().hub.send_modify(|_| {});
     res
 }

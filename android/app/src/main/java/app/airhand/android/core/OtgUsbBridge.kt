@@ -27,8 +27,14 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlin.concurrent.thread
 
 /**
@@ -53,6 +59,7 @@ object OtgUsbBridge {
     data class OtgDeviceItem(
         val deviceId: Int,
         val deviceName: String,
+        val deviceKey: String,
         val busid: String,
         val vid: Int,
         val pid: Int,
@@ -69,14 +76,87 @@ object OtgUsbBridge {
         val localPort: Int
         val mode: String
         val busid: String
+        val deviceName: String
+        val deviceKey: String
         val title: String
         fun stop()
     }
 
     private val activeBridges = ConcurrentHashMap<Int, ActiveBridge>()
+    private val ruleDetachCallbacks = ConcurrentHashMap<Int, () -> Unit>()
     private val hostBridges = ConcurrentHashMap<String, ActiveBridge>()
+    private val hotplugRegistered = AtomicBoolean(false)
+    private val _deviceEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val deviceEvents: SharedFlow<Unit> = _deviceEvents.asSharedFlow()
+
+    /** 从真实 `/dev/bus/usb/<bus>/<dev>` 派生稳定 busid（不再使用数组下标导致插拔错位！） */
+    fun stableBusId(dev: UsbDevice): String {
+        val m = Regex("""/dev/bus/usb/0*(\d+)/0*(\d+)""").find(dev.deviceName)
+        return if (m != null) {
+            "${m.groupValues[1]}-${m.groupValues[2]}"
+        } else {
+            "1-${dev.deviceId and 0xFF}"
+        }
+    }
+
+    fun deviceKey(dev: UsbDevice): String {
+        val serial = runCatching { dev.serialNumber }.getOrNull()?.trim().orEmpty()
+        val tail = serial.ifEmpty { dev.deviceName }
+        return "%04x:%04x:%s".format(dev.vendorId, dev.productId, tail)
+    }
+
+    /** 幂等注册 USB-OTG 热插拔监听：设备拔出时立即停止桥接并通知远端卸载虚拟端口 */
+    fun ensureHotplugReceiver(context: Context) {
+        if (!hotplugRegistered.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                @Suppress("DEPRECATION")
+                val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                } else {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                }
+                if (action == UsbManager.ACTION_USB_DEVICE_DETACHED && dev != null) {
+                    val key = deviceKey(dev)
+                    val devName = dev.deviceName
+                    Log.i(TAG, "USB OTG detached: $devName (${dev.vendorId.toString(16)}:${dev.productId.toString(16)})")
+                    val detachedRules = activeBridges.entries
+                        .filter { it.value.deviceName == devName || it.value.deviceKey == key }
+                        .map { it.key }
+                    for (rid in detachedRules) {
+                        stopBridge(rid)
+                        ruleDetachCallbacks.remove(rid)?.invoke()
+                    }
+                    val detachedHostKeys = hostBridges.entries
+                        .filter { it.value.deviceName == devName || it.value.deviceKey == key }
+                        .map { it.key }
+                    for (hk in detachedHostKeys) {
+                        hostBridges.remove(hk)?.stop()
+                    }
+                }
+                _deviceEvents.tryEmit(Unit)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            appCtx.registerReceiver(receiver, filter)
+        }
+    }
 
     fun activeForRule(ruleId: Int): ActiveBridge? = activeBridges[ruleId]
+
+    fun activeRuleForDevice(dev: OtgDeviceItem): Pair<Int, ActiveBridge>? =
+        activeBridges.entries.firstOrNull {
+            it.value.deviceName == dev.deviceName || it.value.deviceKey == dev.deviceKey || it.value.busid == dev.busid
+        }?.let { it.key to it.value }
 
     fun activeRuleForBusid(busid: String): Pair<Int, ActiveBridge>? =
         activeBridges.entries.firstOrNull { it.value.busid == busid }?.let { it.key to it.value }
@@ -84,15 +164,33 @@ object OtgUsbBridge {
     fun isDeviceShared(busid: String): Boolean =
         activeBridges.values.any { it.busid == busid } || hostBridges.values.any { it.busid == busid }
 
-    fun registerBridge(ruleId: Int, bridge: ActiveBridge) {
+    fun registerBridge(ruleId: Int, bridge: ActiveBridge, onDetached: (() -> Unit)? = null) {
+        // 同一物理设备只允许一条活跃桥接，避免重复共享叠出幽灵盘
+        val dups = activeBridges.entries
+            .filter {
+                it.key != ruleId &&
+                    (it.value.deviceName == bridge.deviceName || it.value.deviceKey == bridge.deviceKey)
+            }
+            .map { it.key }
+        for (oldRule in dups) {
+            stopBridge(oldRule)
+            ruleDetachCallbacks.remove(oldRule)?.invoke()
+        }
         activeBridges.put(ruleId, bridge)?.stop()
+        if (onDetached != null) {
+            ruleDetachCallbacks[ruleId] = onDetached
+        } else {
+            ruleDetachCallbacks.remove(ruleId)
+        }
     }
 
     fun stopBridge(ruleId: Int) {
+        ruleDetachCallbacks.remove(ruleId)
         activeBridges.remove(ruleId)?.stop()
     }
 
     fun stopAll() {
+        ruleDetachCallbacks.clear()
         val all = activeBridges.values.toList()
         activeBridges.clear()
         all.forEach { runCatching { it.stop() } }
@@ -100,6 +198,13 @@ object OtgUsbBridge {
 
     fun registerHostBridge(session: String, kind: String, id: String, bridge: ActiveBridge) {
         val key = "$session:$kind:$id"
+        val dups = hostBridges.entries
+            .filter {
+                it.key != key &&
+                    (it.value.deviceName == bridge.deviceName || it.value.deviceKey == bridge.deviceKey)
+            }
+            .map { it.key }
+        dups.forEach { hostBridges.remove(it)?.stop() }
         hostBridges.put(key, bridge)?.stop()
     }
 
@@ -122,8 +227,9 @@ object OtgUsbBridge {
 
     /** 枚举当前通过 OTG 接入手机/平板的 USB 外设 */
     fun listOtgDevices(context: Context): List<OtgDeviceItem> {
+        ensureHotplugReceiver(context)
         val mgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
-        return mgr.deviceList.values.sortedBy { it.deviceId }.mapIndexed { idx, dev ->
+        return mgr.deviceList.values.sortedBy { it.deviceName }.map { dev ->
             val chip = detectSerialChip(dev)
             val kind = classifyKind(dev, chip)
             val prod = runCatching { dev.productName }.getOrNull()?.trim().orEmpty()
@@ -152,7 +258,8 @@ object OtgUsbBridge {
             OtgDeviceItem(
                 deviceId = dev.deviceId,
                 deviceName = dev.deviceName,
-                busid = "1-${idx + 1}",
+                deviceKey = deviceKey(dev),
+                busid = stableBusId(dev),
                 vid = dev.vendorId,
                 pid = dev.productId,
                 title = title,
@@ -297,10 +404,13 @@ object OtgUsbBridge {
         private val initialBaud: Int,
     ) : ActiveBridge {
         override val mode = "serial"
+        override val deviceName: String = device.deviceName
+        override val deviceKey: String = OtgUsbBridge.deviceKey(device)
         override var localPort: Int = 0
             private set
 
         private val running = AtomicBoolean(false)
+        private val activeClient = AtomicReference<Socket?>(null)
         private var serverSocket: ServerSocket? = null
 
         fun start() {
@@ -319,7 +429,9 @@ object OtgUsbBridge {
                     } catch (_: Exception) {
                         break
                     }
+                    activeClient.getAndSet(client)?.let { runCatching { it.close() } }
                     serveClient(client)
+                    activeClient.compareAndSet(client, null)
                 }
                 runCatching { ss.close() }
             }
@@ -327,6 +439,7 @@ object OtgUsbBridge {
 
         override fun stop() {
             running.set(false)
+            runCatching { activeClient.getAndSet(null)?.close() }
             runCatching { serverSocket?.close() }
         }
 
@@ -754,10 +867,15 @@ object OtgUsbBridge {
         override val title: String,
     ) : ActiveBridge {
         override val mode = "usbip"
+        override val deviceName: String = device.deviceName
+        override val deviceKey: String = OtgUsbBridge.deviceKey(device)
         override var localPort: Int = 0
             private set
 
         private val running = AtomicBoolean(false)
+        private val activeClient = AtomicReference<Socket?>(null)
+        private val activeSessionDone = AtomicReference<CountDownLatch?>(null)
+        private val importLock = Any()
         private var serverSocket: ServerSocket? = null
 
         companion object {
@@ -779,7 +897,7 @@ object OtgUsbBridge {
             localPort = ss.localPort
             running.set(true)
             thread(name = "yunshu-otg-usbip-$localPort", isDaemon = true) {
-                Log.i(TAG, "OTG USB/IP server listening on 127.0.0.1:$localPort ($busid)")
+                Log.i(TAG, "OTG USB/IP server listening on 127.0.0.1:$localPort ($busid dev=$deviceName)")
                 while (running.get()) {
                     val sock = try {
                         ss.accept()
@@ -798,10 +916,11 @@ object OtgUsbBridge {
 
         override fun stop() {
             running.set(false)
+            runCatching { activeClient.getAndSet(null)?.close() }
             runCatching { serverSocket?.close() }
         }
 
-        private fun resolveLiveDevice(): UsbDevice {
+        private fun resolveLiveDevice(): UsbDevice? {
             val list = usbManager.deviceList.values
             list.firstOrNull { it.deviceName == device.deviceName }?.let { return it }
             val serial = runCatching { device.serialNumber }.getOrNull()
@@ -809,7 +928,7 @@ object OtgUsbBridge {
                 it.vendorId == device.vendorId &&
                     it.productId == device.productId &&
                     (serial.isNullOrEmpty() || runCatching { it.serialNumber }.getOrNull() == serial)
-            } ?: device
+            }
         }
 
         private fun handleClient(socket: Socket) {
@@ -820,7 +939,13 @@ object OtgUsbBridge {
             }
             var conn: UsbDeviceConnection? = null
             val claimed = mutableListOf<UsbInterface>()
+            var myLatch: CountDownLatch? = null
             val liveDev = resolveLiveDevice()
+            if (liveDev == null) {
+                Log.w(TAG, "USB/IP device no longer attached: $busid (${device.deviceName})")
+                runCatching { socket.close() }
+                return
+            }
             try {
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 65536))
                 val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65536))
@@ -847,6 +972,25 @@ object OtgUsbBridge {
                             output.writeInt(1)
                             output.flush()
                             return
+                        }
+                        if (!usbManager.hasPermission(liveDev)) {
+                            Log.w(TAG, "USB/IP IMPORT no permission for $busid (${liveDev.deviceName})")
+                            output.writeShort(version)
+                            output.writeShort(OP_REP_IMPORT)
+                            output.writeInt(1)
+                            output.flush()
+                            return
+                        }
+                        // 独占单客户端：新导入到来时先关闭旧连接并等待旧接口释放完成，杜绝双句柄冲突
+                        synchronized(importLock) {
+                            val prevSock = activeClient.getAndSet(socket)
+                            val prevLatch = activeSessionDone.get()
+                            if (prevSock != null && prevSock !== socket) {
+                                runCatching { prevSock.close() }
+                                prevLatch?.await(250, TimeUnit.MILLISECONDS)
+                            }
+                            myLatch = CountDownLatch(1)
+                            activeSessionDone.set(myLatch)
                         }
                         conn = usbManager.openDevice(liveDev)
                         if (conn == null) {
@@ -885,6 +1029,9 @@ object OtgUsbBridge {
                 claimed.forEach { runCatching { conn?.releaseInterface(it) } }
                 runCatching { conn?.close() }
                 runCatching { socket.close() }
+                activeClient.compareAndSet(socket, null)
+                myLatch?.countDown()
+                if (myLatch != null) activeSessionDone.compareAndSet(myLatch, null)
             }
         }
 
@@ -1020,6 +1167,10 @@ object OtgUsbBridge {
             var activeConfigId = if (liveDev.configurationCount > 0) liveDev.getConfiguration(0).id else 1
             val writeLock = Any()
             val activeUrbs = ConcurrentHashMap<Int, AtomicBoolean>()
+            // 仅对真正返回过 -EPIPE STALL 的端点才下发 CLEAR_FEATURE(ENDPOINT_HALT)，
+            // 避免 Windows WinUsb_ResetPipe 在初始化时通过 raw controlTransfer 触发
+            // Android Linux xHCI 数据翻转位失步 (HOST=DATA1/DEVICE=DATA0) 并冲掉指纹仪应答！
+            val stalledEndpoints = ConcurrentHashMap.newKeySet<Int>()
             // Interrupt 端点专用异步 UsbRequest（Android 17 / Linux 6.x 内核拒绝用 USBDEVFS_BULK 操作 Interrupt 端点，
             // 指纹识别仪 06CB:00F0 ep 3 IN 8B 等中断端点必须走 USBDEVFS_SUBMITURB + requestWait！）
             val pendingIntUrbs = ConcurrentHashMap<Int, Pair<UsbRequest, AtomicBoolean>>()
@@ -1145,7 +1296,8 @@ object OtgUsbBridge {
                                 if (ep != null && ep.type == UsbConstants.USB_ENDPOINT_XFER_INT) {
                                     ensureIntReaper()
                                     val allocLen = bufLen.coerceAtLeast(ep.maxPacketSize.coerceAtLeast(1))
-                                    val byteBuf = ByteBuffer.allocate(allocLen)
+                                    // Direct buffer 保障 AOSP USBDEVFS_SUBMITURB 零拷贝异步中断传递
+                                    val byteBuf = ByteBuffer.allocateDirect(allocLen)
                                     byteBuf.limit(bufLen.coerceIn(0, allocLen))
                                     if (direction == 0 && outPayload != null) {
                                         byteBuf.put(outPayload, 0, minOf(outPayload.size, byteBuf.limit()))
@@ -1184,7 +1336,18 @@ object OtgUsbBridge {
                                 }
                             }
 
-                            val epKey = if (epNum == 0) 0 else (epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT))
+                            val isClearHaltEp0 = epNum == 0 &&
+                                (setup[0].toInt() and 0xFF) == 0x02 &&
+                                (setup[1].toInt() and 0xFF) == 0x01 &&
+                                (setup[2].toInt() and 0xFF) == 0 &&
+                                (setup[3].toInt() and 0xFF) == 0
+                            val targetEpForClear = (setup[4].toInt() and 0xFF) or ((setup[5].toInt() and 0xFF) shl 8)
+                            // 将真正需要下发的 CLEAR_FEATURE(ENDPOINT_HALT) 序列化到目标端点线程执行，防止与在途 Bulk 包并发乱序
+                            val epKey = when {
+                                isClearHaltEp0 -> targetEpForClear
+                                epNum == 0 -> 0
+                                else -> epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
+                            }
 
                             executorFor(epKey).execute {
                                 try {
@@ -1201,6 +1364,31 @@ object OtgUsbBridge {
                                         val length = (setup[6].toInt() and 0xFF) or ((setup[7].toInt() and 0xFF) shl 8)
 
                                         when {
+                                            // SET_FEATURE(USB_PORT_FEAT_RESET) 拦截：避免向设备控制管道发非法请求导致 usbfs 错乱
+                                            reqType == 0x23 && req == 0x03 && value == 0x0004 -> {
+                                                status = 0
+                                                actualLen = 0
+                                            }
+                                            // CLEAR_FEATURE(ENDPOINT_HALT)：未真正 STALL 的端点直接本地应答成功，
+                                            // 防止 WinUsb_ResetPipe 引发 Android usbfs/xHCI DATA0/DATA1 失步并卡死 Synaptics 指纹仪；
+                                            // 若确实 STALL 过，则已串行化在目标端点线程内下发清halt
+                                            reqType == 0x02 && req == 0x01 && value == 0 -> {
+                                                if (stalledEndpoints.remove(index)) {
+                                                    conn.controlTransfer(reqType, req, value, index, null, 0, 1000)
+                                                }
+                                                status = 0
+                                                actualLen = 0
+                                            }
+                                            // GET_DESCRIPTOR(Device/Config) 快速路径：优先直接返回 Android 枚举缓存的 rawDescriptors，
+                                            // 避免干扰敏感外设 EP0 或阻塞 3s 超时
+                                            reqType == 0x80 && req == 0x06 && isIn &&
+                                                (((value ushr 8) and 0xFF) == 1 || ((value ushr 8) and 0xFF) == 2) &&
+                                                fallbackDescriptor(rawDesc, (value ushr 8) and 0xFF, value and 0xFF, minOf(length, bufLen)) != null -> {
+                                                val fb = fallbackDescriptor(rawDesc, (value ushr 8) and 0xFF, value and 0xFF, minOf(length, bufLen))!!
+                                                actualLen = minOf(fb.size, bufLen)
+                                                inPayload = fb
+                                                status = 0
+                                            }
                                             // SET_CONFIGURATION：Android 内核枚举时已处于配置 1；重复下发 USBDEVFS_SETCONFIGURATION
                                             // 会让 Synaptics FS7605 指纹仪等敏感外设掉线重枚举！仅在配置号真正变化时才切换
                                             reqType == 0x00 && req == 0x09 -> {
@@ -1257,7 +1445,7 @@ object OtgUsbBridge {
                                                     index,
                                                     transferBuf,
                                                     transferLen,
-                                                    3000,
+                                                    2000,
                                                 )
                                                 if (n >= 0) {
                                                     actualLen = minOf(n, bufLen)
@@ -1315,6 +1503,10 @@ object OtgUsbBridge {
                                                         val elapsed = SystemClock.elapsedRealtime() - t0
                                                         if (elapsed < 35L) {
                                                             status = -32 // 设备断开或端点 STALL
+                                                            if (usbManager.deviceList.values.none { it.deviceName == liveDev.deviceName }) {
+                                                                Log.w(TAG, "USB/IP device gone during bulk IN ($busid ${liveDev.deviceName}); closing")
+                                                                runCatching { socket.close() }
+                                                            }
                                                             break
                                                         }
                                                     }
@@ -1342,6 +1534,9 @@ object OtgUsbBridge {
                                                 }
                                             }
                                             actualLen = total
+                                        }
+                                        if (status == -32) {
+                                            stalledEndpoints.add(addr)
                                         }
                                         if (status != 0) {
                                             Log.d(

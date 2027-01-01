@@ -28,6 +28,7 @@ const MAX_LISTENERS: usize = 16;
 const WRITE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 struct MobileConn {
+    rule_id: Option<u32>,
     write_tx: mpsc::UnboundedSender<Vec<u8>>,
     pending_bytes: Arc<AtomicUsize>,
     opened_tx: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
@@ -119,6 +120,21 @@ impl MobileHostTunnels {
             TunnelMsg::Unlisten { rule_id } => {
                 if let Some(task) = self.inner.listeners.lock().unwrap().remove(&rule_id) {
                     task.abort();
+                }
+                let to_close: Vec<MobileConn> = {
+                    let mut conns = self.inner.conns.lock().unwrap();
+                    let cids: Vec<u32> = conns
+                        .iter()
+                        .filter_map(|(cid, h)| (h.rule_id == Some(rule_id)).then_some(*cid))
+                        .collect();
+                    cids.into_iter().filter_map(|cid| conns.remove(&cid)).collect()
+                };
+                for mut h in to_close {
+                    if let Some(tx) = h.opened_tx.take() {
+                        let _ = tx.send(Err("listener removed".into()));
+                    }
+                    let _ = h.write_tx.send(Vec::new());
+                    h.task.abort();
                 }
             }
             TunnelMsg::ProbeDevices { req_id } => {
@@ -300,6 +316,7 @@ impl MobileHostTunnels {
         self.inner.conns.lock().unwrap().insert(
             conn_id,
             MobileConn {
+                rule_id: None,
                 write_tx,
                 pending_bytes,
                 opened_tx: None,
@@ -474,6 +491,7 @@ fn spawn_reverse_mobile_conn(inner: Arc<Inner>, rule_id: u32, stream: TcpStream,
     inner.conns.lock().unwrap().insert(
         conn_id,
         MobileConn {
+            rule_id: Some(rule_id),
             write_tx,
             pending_bytes,
             opened_tx: Some(opened_tx),

@@ -145,6 +145,8 @@ pub enum ToAgent {
         #[serde(default = "default_true")]
         scandrop_float_enabled: bool,
         drop_temp_days: u32,
+        #[serde(default = "default_true")]
+        drop_auto_accept: bool,
     },
     /// 托盘在场景二启用「自动粘贴」并写入剪贴板成功后，委托服务以 SYSTEM 身份注入单次 Ctrl+V
     InjectPaste,
@@ -481,6 +483,7 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner)
             scandrop_hotkey,
             scandrop_float_enabled,
             drop_temp_days,
+            drop_auto_accept,
         } => {
             let r = tokio::task::spawn_blocking(move || {
                 crate::config::save_drop_settings(
@@ -488,6 +491,7 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner)
                     &scandrop_hotkey,
                     scandrop_float_enabled,
                     drop_temp_days,
+                    drop_auto_accept,
                 )
             })
             .await;
