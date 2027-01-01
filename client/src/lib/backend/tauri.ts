@@ -249,6 +249,11 @@ const scandropApi: ScanDropControlApi = {
       dstPath: entry.dstPath,
       peerName: entry.peerName ?? null,
     }),
+  fsCall: (peerId: string, req: FsReq) => invoke<FsResp>("scandrop_fs_call", { peerId, req }),
+  sendFilesTo: IOS
+    ? undefined
+    : (paths: string[], peerId?: string | null) =>
+        invoke<void>("scandrop_send_files_to", { paths, peerId: peerId ?? null }),
   openWindow: () => invoke<void>("scandrop_open_window"),
   saveUrl: async (url: string) => {
     const s = await invoke<{ scandropHotkey: string; scandropFloatEnabled?: boolean; dropTempDays: number }>("scandrop_state");

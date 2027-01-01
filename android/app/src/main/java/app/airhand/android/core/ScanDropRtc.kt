@@ -23,6 +23,7 @@ internal class ScanDropRtc(
     private val lock: Any,
     private val sendSignal: (JSONObject) -> Unit,
     private val onMessage: (peerId: String, binary: Boolean, bytes: ByteArray) -> Unit,
+    private val onStateChange: () -> Unit = {},
 ) {
     private class Peer(val offerer: Boolean) {
         var attempts = 0
@@ -233,8 +234,12 @@ internal class ScanDropRtc(
                 DataChannel.State.OPEN -> {
                     link.timeout?.cancel()
                     peers[link.peerId]?.attempts = 0
+                    onStateChange()
                 }
-                DataChannel.State.CLOSED -> closeLink(link.peerId, notify = true, retry = true)
+                DataChannel.State.CLOSED -> {
+                    closeLink(link.peerId, notify = true, retry = true)
+                    onStateChange()
+                }
                 else -> Unit
             }
         }

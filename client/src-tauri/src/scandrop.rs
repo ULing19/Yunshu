@@ -150,6 +150,18 @@ pub struct ClipboardPreview {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoomPeerInfo {
+    pub id: String,
+    pub name: String,
+    pub os: Option<String>,
+    pub p2p: bool,
+    pub route: Option<String>,
+    pub fs_cap: bool,
+    pub host_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanDropSnapshot {
     pub room_generation: u64,
     pub configured: bool,
@@ -169,6 +181,7 @@ pub struct ScanDropSnapshot {
     pub peer_ids: Vec<String>,
     pub peer_name: Option<String>,
     pub peer_names: Vec<String>,
+    pub room_peers: Vec<RoomPeerInfo>,
     pub remote_peer_count: usize,
     pub remote_peer_name: Option<String>,
     pub p2p_connected: bool,
@@ -295,6 +308,9 @@ struct RoomState {
     ws_connected: bool,
     peers: HashMap<String, String>,
     same_machine_peers: HashSet<String>,
+    peer_fs_caps: HashSet<String>,
+    peer_os: HashMap<String, String>,
+    peer_host_codes: HashMap<String, String>,
     p2p_connected: bool,
     p2p_peer_id: Option<String>,
     p2p_route: Option<String>,
@@ -589,8 +605,73 @@ pub fn decline_incoming_transfer(id: &str) -> Result<()> {
 
 // Called under the room lock. Dropping the reply sender wakes a delivery that
 // would otherwise wait five minutes for consent from a disconnected device.
+const ROOM_FS_PREFIX: &[u8] = b"\0YUNSHU_FS_V1\0";
+const ROOM_FS_SINGLE_MAX_BYTES: usize = 44_000;
+const ROOM_FS_PART_CHARS: usize = 32_000;
+const ROOM_FS_MAX_PART_GROUPS: usize = 32;
+const ROOM_FS_MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const ROOM_FS_PART_TTL: Duration = Duration::from_secs(30);
+
+struct RoomFsPartBuf {
+    peer_id: String,
+    msg_kind: String,
+    total: usize,
+    parts: Vec<Option<String>>,
+    total_chars: usize,
+    created_at: Instant,
+}
+
+fn room_fs_waiters() -> &'static Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<airhand_proto::remote::FsResp>)>> {
+    static WAITERS: OnceLock<Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<airhand_proto::remote::FsResp>)>>> = OnceLock::new();
+    WAITERS.get_or_init(Mutex::default)
+}
+
+fn room_fs_parts() -> &'static Mutex<HashMap<(String, String), RoomFsPartBuf>> {
+    static PARTS: OnceLock<Mutex<HashMap<(String, String), RoomFsPartBuf>>> = OnceLock::new();
+    PARTS.get_or_init(Mutex::default)
+}
+
+fn current_os_tag() -> &'static str {
+    if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(target_os = "windows") {
+        "win"
+    } else {
+        "linux"
+    }
+}
+
+fn local_host_code() -> Option<String> {
+    let app = app_handle()?;
+    crate::current_host_code(&app)
+}
+
+fn build_crypto_hello_json(to: Option<&str>, key_fp: &str, machine: &str, reply: bool) -> serde_json::Value {
+    let mut obj = serde_json::json!({
+        "type": "crypto-hello",
+        "e2ee": true,
+        "keyFp": key_fp,
+        "machineTag": machine,
+        "noRtc": false,
+        "reply": reply,
+        "fsCap": true,
+        "os": current_os_tag(),
+    });
+    if let Some(peer) = to {
+        obj["to"] = serde_json::Value::String(peer.to_string());
+    }
+    if let Some(code) = local_host_code() {
+        obj["hostCode"] = serde_json::Value::String(code);
+    }
+    obj
+}
+
 fn cancel_room_transfers(cancel: impl Fn(&str) -> bool) {
     consent_waiters().lock().unwrap().retain(|_, (peer, _)| !cancel(peer));
+    room_fs_waiters().lock().unwrap().retain(|_, (peer, _)| !cancel(peer));
+    room_fs_parts().lock().unwrap().retain(|(peer, _), _| !cancel(peer));
     incoming_transfers().lock().unwrap().retain(|_, tr| {
         if !cancel(&tr.sender_id) {
             return true;
@@ -606,6 +687,9 @@ fn cancel_room_transfers(cancel: impl Fn(&str) -> bool) {
 fn reconcile_room_peers(room: &mut RoomState) {
     cancel_room_transfers(|peer| !room.peers.contains_key(peer));
     room.p2p_peers.retain(|peer, _| room.peers.contains_key(peer));
+    room.peer_fs_caps.retain(|peer| room.peers.contains_key(peer));
+    room.peer_os.retain(|peer, _| room.peers.contains_key(peer));
+    room.peer_host_codes.retain(|peer, _| room.peers.contains_key(peer));
     refresh_p2p_route(room);
 }
 
@@ -1018,6 +1102,23 @@ pub fn current_snapshot() -> ScanDropSnapshot {
         let peer_name = peer_names.first().cloned();
         let mut peer_ids: Vec<String> = r.peers.keys().cloned().collect();
         peer_ids.sort();
+        let mut room_peers: Vec<RoomPeerInfo> = r
+            .peers
+            .iter()
+            .map(|(id, name)| {
+                let route = r.p2p_peers.get(id).cloned();
+                RoomPeerInfo {
+                    id: id.clone(),
+                    name: name.clone(),
+                    os: r.peer_os.get(id).cloned(),
+                    p2p: route.is_some(),
+                    route,
+                    fs_cap: r.peer_fs_caps.contains(id),
+                    host_code: r.peer_host_codes.get(id).cloned(),
+                }
+            })
+            .collect();
+        room_peers.sort_by(|a, b| b.p2p.cmp(&a.p2p).then_with(|| a.name.cmp(&b.name)));
         ScanDropSnapshot {
             room_generation: ROOM_GENERATION.load(Ordering::Acquire),
             configured: !r.base_url.is_empty(),
@@ -1037,6 +1138,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             peer_ids,
             peer_name,
             peer_names,
+            room_peers,
             remote_peer_count,
             remote_peer_name,
             p2p_connected: r.p2p_connected,
@@ -1069,6 +1171,7 @@ pub fn current_snapshot() -> ScanDropSnapshot {
             peer_ids: Vec::new(),
             peer_name: None,
             peer_names: Vec::new(),
+            room_peers: Vec::new(),
             remote_peer_count,
             remote_peer_name,
             p2p_connected: false,
@@ -1284,6 +1387,9 @@ fn join_room(
             ws_connected: false,
             peers: HashMap::new(),
             same_machine_peers: HashSet::new(),
+            peer_fs_caps: HashSet::new(),
+            peer_os: HashMap::new(),
+            peer_host_codes: HashMap::new(),
             p2p_connected: false,
             p2p_peer_id: None,
             p2p_route: None,
@@ -1370,6 +1476,9 @@ pub fn start_or_refresh_room() {
             ws_connected: false,
             peers: HashMap::new(),
             same_machine_peers: HashSet::new(),
+            peer_fs_caps: HashSet::new(),
+            peer_os: HashMap::new(),
+            peer_host_codes: HashMap::new(),
             p2p_connected: false,
             p2p_peer_id: None,
             p2p_route: None,
@@ -1554,6 +1663,10 @@ pub fn send_text_message(text: &str) -> Result<()> {
 }
 
 pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
+    send_blob_file_to(name, mime, data, None)
+}
+
+pub fn send_blob_file_to(name: &str, mime: &str, data: Vec<u8>, target_peer_id: Option<&str>) -> Result<()> {
     let safe_name = if name.trim().is_empty() { "file" } else { name.trim() };
     let mime_str = if mime.trim().is_empty() {
         "application/octet-stream"
@@ -1561,7 +1674,7 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
         mime.trim()
     };
     let size = data.len();
-    let has_remote = remote_controllers_summary().0 > 0;
+    let has_remote = target_peer_id.is_none() && remote_controllers_summary().0 > 0;
     let has_drop = has_scandrop_peer();
     if !has_remote && !has_drop {
         bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
@@ -1577,7 +1690,7 @@ pub fn send_blob_file(name: &str, mime: &str, data: Vec<u8>) -> Result<()> {
     }
     let mut via_scandrop = false;
     if has_drop {
-        send_memory_file_to_room(safe_name, mime_str, &data)?;
+        send_memory_file_to_room(safe_name, mime_str, &data, target_peer_id)?;
         via_scandrop = true;
     }
     if !via_remote && !via_scandrop {
@@ -1670,11 +1783,16 @@ pub fn send_clipboard_now() -> Result<()> {
 
 #[cfg(not(target_os = "ios"))]
 pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
+    send_local_files_to(paths, None)
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn send_local_files_to(paths: Vec<PathBuf>, target_peer_id: Option<&str>) -> Result<()> {
     let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
     if files.is_empty() {
         bail!("未检测到可发送的文件（暂不支持直接拖入空文件夹）");
     }
-    let has_remote = remote_controllers_summary().0 > 0;
+    let has_remote = target_peer_id.is_none() && remote_controllers_summary().0 > 0;
     let has_drop = has_scandrop_peer();
     if !has_remote && !has_drop {
         bail!("尚未连接手机或平板，请先扫码配对或在手机端连接本机");
@@ -1688,6 +1806,7 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
 
     if has_drop {
         let files_for_drop = files.clone();
+        let target = target_peer_id.map(str::to_owned);
         tauri::async_runtime::spawn(async move {
             for path in files_for_drop {
                 let name = path
@@ -1696,9 +1815,13 @@ pub fn send_local_files(paths: Vec<PathBuf>) -> Result<()> {
                     .unwrap_or("file")
                     .to_string();
                 let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
-                if let Err(e) =
-                    offer_to_room(&name, "application/octet-stream", size, TransferSource::Disk(path.clone()))
-                {
+                if let Err(e) = offer_to_room(
+                    &name,
+                    "application/octet-stream",
+                    size,
+                    TransferSource::Disk(path.clone()),
+                    target.as_deref(),
+                ) {
                     warn!(path = %path.display(), "ScanDrop send file failed: {e:#}");
                     break;
                 }
@@ -1784,18 +1907,38 @@ fn send_text_to_room(text: &str) -> Result<()> {
 #[derive(Clone)]
 enum TransferSource { Memory(Arc<[u8]>), Disk(PathBuf) }
 
-fn send_memory_file_to_room(name: &str, mime: &str, data: &[u8]) -> Result<()> {
-    offer_to_room(name, mime, data.len() as u64, TransferSource::Memory(Arc::from(data)))
+fn send_memory_file_to_room(name: &str, mime: &str, data: &[u8], target_peer: Option<&str>) -> Result<()> {
+    offer_to_room(
+        name,
+        mime,
+        data.len() as u64,
+        TransferSource::Memory(Arc::from(data)),
+        target_peer,
+    )
 }
 
 // Each recipient gets a separately addressed invitation and must opt in. Bytes are
 // framed in targeted text messages so a room-wide binary broadcast cannot reach others.
-fn offer_to_room(name: &str, mime: &str, size: u64, source: TransferSource) -> Result<()> {
+fn offer_to_room(
+    name: &str,
+    mime: &str,
+    size: u64,
+    source: TransferSource,
+    target_peer: Option<&str>,
+) -> Result<()> {
     let guard = active_room().lock().unwrap();
     let room = guard.as_ref().context("ScanDrop room is not active")?;
     let sender = room.self_client_id.clone().context("ScanDrop is connecting")?;
     let tx = room.data_tx.clone().context("ScanDrop is disconnected")?;
-    let peers: Vec<_> = room.peers.keys().filter(|peer| **peer != sender && !room.same_machine_peers.contains(*peer)).collect();
+    let peers: Vec<_> = room
+        .peers
+        .keys()
+        .filter(|peer| {
+            **peer != sender
+                && !room.same_machine_peers.contains(*peer)
+                && target_peer.is_none_or(|t| t == peer.as_str())
+        })
+        .collect();
     if peers.is_empty() { bail!("no connected devices") }
     let sender_machine = Some(machine_tag(&room.room_id, &room.key_bytes));
     // Route policy is evaluated per recipient below. A peer that has no P2P
@@ -1996,6 +2139,9 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                     r.self_client_id = None;
                     r.peers.clear();
                     r.same_machine_peers.clear();
+                    r.peer_fs_caps.clear();
+                    r.peer_os.clear();
+                    r.peer_host_codes.clear();
                     r.p2p_connected = false;
                     r.p2p_peer_id = None;
                     r.p2p_route = None;
@@ -2009,14 +2155,7 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                 };
                 emit_snapshot();
 
-                let hello = serde_json::json!({
-                    "type": "crypto-hello",
-                    "e2ee": true,
-                    "keyFp": key_fp,
-                    "machineTag": machine,
-                    "noRtc": false,
-                    "reply": false,
-                });
+                let hello = build_crypto_hello_json(None, &key_fp, &machine, false);
                 let _ = ctrl_tx.send(Message::Text(hello.to_string().into()));
                 loop {
                     tokio::select! {
@@ -2056,8 +2195,13 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
                 None
             }
             Ok(Err(e)) => {
-                debug!(room = %room_id, "ScanDrop WS connect failed: {e}");
-                Some(format!("连接中继失败：{e}"))
+                let msg = e.to_string();
+                if msg.contains("403") {
+                    // 门票可能已失效或被拒：强制下次重连立刻向服务器重新拉取 ws_ticket
+                    connected_before = true;
+                }
+                debug!(room = %room_id, "ScanDrop WS connect failed: {msg}");
+                Some(format!("连接中继失败：{msg}"))
             }
             Err(_) => Some("连接中继超时".into()),
         };
@@ -2072,6 +2216,9 @@ async fn run_ws_loop(room_id: String, ws_url: String, stop: Arc<AtomicBool>, wak
             r.self_client_id = None;
             r.peers.clear();
             r.same_machine_peers.clear();
+            r.peer_fs_caps.clear();
+            r.peer_os.clear();
+            r.peer_host_codes.clear();
             r.p2p_connected = false;
             r.p2p_peer_id = None;
             r.p2p_route = None;
@@ -2159,15 +2306,7 @@ fn handle_ws_text(
                 }
             }
             for peer_id in new_peers {
-                let hello = serde_json::json!({
-                    "type": "crypto-hello",
-                    "to": peer_id,
-                    "e2ee": true,
-                    "keyFp": local_fp,
-                    "machineTag": machine,
-                    "noRtc": false,
-                    "reply": false,
-                });
+                let hello = build_crypto_hello_json(Some(&peer_id), &local_fp, &machine, false);
                 let _ = out_tx.send(Message::Text(hello.to_string().into()));
             }
             emit_snapshot();
@@ -2183,6 +2322,9 @@ fn handle_ws_text(
                 if let Some(r) = guard.as_mut().filter(current) {
                     r.peers.remove(id);
                     r.same_machine_peers.remove(id);
+                    r.peer_fs_caps.remove(id);
+                    r.peer_os.remove(id);
+                    r.peer_host_codes.remove(id);
                     reconcile_room_peers(r);
                 }
             }
@@ -2194,7 +2336,20 @@ fn handle_ws_text(
             let remote_fp = val.get("keyFp").and_then(|v| v.as_str()).unwrap_or("");
             let is_reply = val.get("reply").and_then(|v| v.as_bool()).unwrap_or(false);
             let from = val.get("from").and_then(|v| v.as_str()).unwrap_or("");
-            let (local_fp, machine, removed) = {
+            let remote_fs_cap = val.get("fsCap").and_then(|v| v.as_bool()).unwrap_or(false);
+            let remote_os = val
+                .get("os")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let remote_host_code = val
+                .get("hostCode")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let (local_fp, machine, changed) = {
                 let mut guard = active_room().lock().unwrap();
                 let Some(r) = guard.as_mut().filter(current) else {
                     return;
@@ -2209,24 +2364,32 @@ fn handle_ws_text(
                 }
                 let machine = machine_tag(&r.room_id, &r.key_bytes);
                 let same_machine = !from.is_empty() && val["machineTag"].as_str() == Some(machine.as_str());
+                let mut dirty = false;
                 if same_machine {
                     r.same_machine_peers.insert(from.to_owned());
                     r.peers.remove(from);
                     reconcile_room_peers(r);
+                    dirty = true;
+                } else if !from.is_empty() {
+                    if remote_fs_cap && r.peer_fs_caps.insert(from.to_owned()) {
+                        dirty = true;
+                    }
+                    if let Some(os) = remote_os {
+                        if r.peer_os.insert(from.to_owned(), os.clone()).as_deref() != Some(os.as_str()) {
+                            dirty = true;
+                        }
+                    }
+                    if let Some(code) = remote_host_code {
+                        if r.peer_host_codes.insert(from.to_owned(), code.clone()).as_deref() != Some(code.as_str()) {
+                            dirty = true;
+                        }
+                    }
                 }
-                (r.key_fp.clone(), machine, same_machine)
+                (r.key_fp.clone(), machine, dirty)
             };
-            if removed { emit_snapshot(); }
+            if changed { emit_snapshot(); }
             if !is_reply && !from.is_empty() {
-                let reply = serde_json::json!({
-                    "type": "crypto-hello",
-                    "to": from,
-                    "e2ee": true,
-                    "keyFp": local_fp,
-                    "machineTag": machine,
-                    "noRtc": false,
-                    "reply": true,
-                });
+                let reply = build_crypto_hello_json(Some(from), &local_fp, &machine, true);
                 let _ = out_tx.send(Message::Text(reply.to_string().into()));
             }
         }
@@ -2269,6 +2432,17 @@ fn handle_data_text(room_id: &str, val: &serde_json::Value, via_p2p: bool) {
             };
             match decrypt_payload(&key, &payload) {
                 Ok(plain) => {
+                    if plain.starts_with(ROOM_FS_PREFIX) {
+                        let from = val["from"].as_str().unwrap_or("");
+                        if !from.is_empty() {
+                            handle_room_fs_payload(
+                                room_id,
+                                from,
+                                &plain[ROOM_FS_PREFIX.len()..],
+                            );
+                        }
+                        return;
+                    }
                     if let Ok(text) = String::from_utf8(plain) {
                         let _ = crate::drop_sink::ingest_text(&text, false);
                         emit_snapshot();
@@ -2567,12 +2741,306 @@ fn handle_data_binary(room_id: &str, bin: &[u8], via_p2p: bool) {
     emit_progress_throttled();
 }
 
+async fn send_room_fs_text_frame(peer_id: &str, inner_json: &[u8]) -> Result<()> {
+    let mut framed = Vec::with_capacity(ROOM_FS_PREFIX.len() + inner_json.len());
+    framed.extend_from_slice(ROOM_FS_PREFIX);
+    framed.extend_from_slice(inner_json);
+    let (key, self_id, ctrl_tx, relay_allowed) = {
+        let mut guard = active_room().lock().unwrap();
+        let r = guard.as_mut().context("尚未连接到文件快传房间")?;
+        if !r.peers.contains_key(peer_id) {
+            bail!("目标设备已离开房间");
+        }
+        r.last_activity = Instant::now();
+        (
+            r.key_bytes,
+            r.self_client_id.clone(),
+            r.ctrl_tx.clone(),
+            r.relay_allowed == Some(true),
+        )
+    };
+    let enc = encrypt_payload(&key, &framed)?;
+    let msg = serde_json::json!({
+        "type": "text",
+        "to": peer_id,
+        "payload": enc,
+    });
+    let p2p_now = active_room()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|r| r.p2p_peers.contains_key(peer_id));
+    if p2p_now && send_p2p_json(self_id.as_deref(), msg.clone()) {
+        return Ok(());
+    }
+    if relay_allowed {
+        if let Some(tx) = ctrl_tx {
+            if tx.send(Message::Text(msg.to_string().into())).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    // 仅 P2P 账号房且 ICE 尚在协商：最多等待 8 秒直至 DataChannel 就绪
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let ready = active_room().lock().unwrap().as_ref().map(|r| {
+            if !r.peers.contains_key(peer_id) {
+                return Err(anyhow::anyhow!("目标设备已离开房间"));
+            }
+            Ok((r.p2p_peers.contains_key(peer_id), r.self_client_id.clone()))
+        });
+        let Some(res) = ready else {
+            bail!("尚未连接到文件快传房间");
+        };
+        let (p2p, sid) = res?;
+        if p2p && send_p2p_json(sid.as_deref(), msg.clone()) {
+            return Ok(());
+        }
+    }
+    bail!("无法与目标设备建立 P2P 直连，请确认双端网络正常")
+}
+
+async fn send_room_fs_envelope(
+    peer_id: &str,
+    msg_kind: &str,
+    req_id: &str,
+    body_json: &serde_json::Value,
+) -> Result<()> {
+    let single = serde_json::json!({
+        "k": msg_kind,
+        "id": req_id,
+        "b": body_json,
+    });
+    let raw = serde_json::to_vec(&single)?;
+    if raw.len() <= ROOM_FS_SINGLE_MAX_BYTES {
+        return send_room_fs_text_frame(peer_id, &raw).await;
+    }
+    let body_bytes = serde_json::to_vec(body_json)?;
+    if body_bytes.len() > ROOM_FS_MAX_TOTAL_BYTES {
+        bail!("响应数据过大，超出房间单次上限");
+    }
+    let encoded = URL_SAFE_NO_PAD.encode(&body_bytes);
+    let total = encoded.len().div_ceil(ROOM_FS_PART_CHARS).max(1);
+    for idx in 0..total {
+        let start = idx * ROOM_FS_PART_CHARS;
+        let end = (start + ROOM_FS_PART_CHARS).min(encoded.len());
+        let part = serde_json::json!({
+            "k": "part",
+            "id": req_id,
+            "m": msg_kind,
+            "i": idx,
+            "n": total,
+            "d": &encoded[start..end],
+        });
+        let part_bytes = serde_json::to_vec(&part)?;
+        send_room_fs_text_frame(peer_id, &part_bytes).await?;
+    }
+    Ok(())
+}
+
+fn dispatch_room_fs_message(room_id: &str, from_id: &str, msg_kind: &str, req_id: &str, body: serde_json::Value) {
+    match msg_kind {
+        "resp" => {
+            if let Ok(resp) = serde_json::from_value::<airhand_proto::remote::FsResp>(body) {
+                let sender = {
+                    let mut waiters = room_fs_waiters().lock().unwrap();
+                    if waiters.get(req_id).is_some_and(|(peer, _)| peer == from_id) {
+                        waiters.remove(req_id).map(|(_, tx)| tx)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(tx) = sender {
+                    let _ = tx.send(resp);
+                }
+            }
+        }
+        "req" => {
+            let Ok(req) = serde_json::from_value::<airhand_proto::remote::FsReq>(body) else {
+                return;
+            };
+            let peer_id = from_id.to_string();
+            let rid = req_id.to_string();
+            let peer_name = active_room()
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|r| r.room_id == room_id)
+                .and_then(|r| r.peers.get(from_id).cloned())
+                .unwrap_or_else(|| "对端设备".to_string());
+            let write_path = match &req {
+                airhand_proto::remote::FsReq::Write { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            tauri::async_runtime::spawn(async move {
+                let resp = tokio::task::spawn_blocking(move || crate::handle_local_fs(req))
+                    .await
+                    .unwrap_or_else(|e| airhand_proto::remote::FsResp::Err {
+                        message: e.to_string(),
+                    });
+                if let Some(path) = write_path
+                    && matches!(resp, airhand_proto::remote::FsResp::Ok { .. })
+                {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    let title = std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    let kind = if crate::drop_sink::is_supported_image_name(&title) {
+                        crate::drop_sink::DropKind::Image
+                    } else {
+                        crate::drop_sink::DropKind::File
+                    };
+                    crate::drop_sink::record_transfer(
+                        kind,
+                        false,
+                        title,
+                        format!("来自 {peer_name} · {}", format_bytes(size)),
+                        Some(PathBuf::from(&path)),
+                        Some(size),
+                        None,
+                        Some(path),
+                        Some(peer_name),
+                    );
+                }
+                if let Ok(val) = serde_json::to_value(&resp) {
+                    let _ = send_room_fs_envelope(&peer_id, "resp", &rid, &val).await;
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn handle_room_fs_payload(room_id: &str, from_id: &str, raw: &[u8]) {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return;
+    };
+    let kind = val["k"].as_str().unwrap_or("");
+    let req_id = val["id"].as_str().unwrap_or("");
+    if req_id.is_empty() || req_id.len() > 96 {
+        return;
+    }
+    if kind == "req" || kind == "resp" {
+        if let Some(body) = val.get("b").cloned() {
+            dispatch_room_fs_message(room_id, from_id, kind, req_id, body);
+        }
+        return;
+    }
+    if kind != "part" {
+        return;
+    }
+    let msg_kind = val["m"].as_str().unwrap_or("");
+    let total = val["n"].as_u64().unwrap_or(0) as usize;
+    let idx = val["i"].as_u64().unwrap_or(u64::MAX) as usize;
+    let Some(data) = val["d"].as_str() else {
+        return;
+    };
+    if (msg_kind != "req" && msg_kind != "resp") || total == 0 || total > 1024 || idx >= total {
+        return;
+    }
+    let assembled = {
+        let mut parts_map = room_fs_parts().lock().unwrap();
+        let now = Instant::now();
+        parts_map.retain(|_, v| now.duration_since(v.created_at) < ROOM_FS_PART_TTL);
+        let key = (from_id.to_string(), req_id.to_string());
+        if !parts_map.contains_key(&key) && parts_map.len() >= ROOM_FS_MAX_PART_GROUPS {
+            return;
+        }
+        let buf = parts_map.entry(key.clone()).or_insert_with(|| RoomFsPartBuf {
+            peer_id: from_id.to_string(),
+            msg_kind: msg_kind.to_string(),
+            total,
+            parts: vec![None; total],
+            total_chars: 0,
+            created_at: now,
+        });
+        if buf.peer_id != from_id || buf.msg_kind != msg_kind || buf.total != total {
+            parts_map.remove(&key);
+            return;
+        }
+        if buf.parts[idx].is_none() {
+            let next_total = buf.total_chars.saturating_add(data.len());
+            if next_total > ROOM_FS_MAX_TOTAL_BYTES * 2 {
+                parts_map.remove(&key);
+                return;
+            }
+            buf.total_chars = next_total;
+            buf.parts[idx] = Some(data.to_string());
+        }
+        if buf.parts.iter().all(|p| p.is_some()) {
+            let done = parts_map.remove(&key).unwrap();
+            let mut joined = String::with_capacity(done.total_chars);
+            for p in done.parts.into_iter().flatten() {
+                joined.push_str(&p);
+            }
+            Some((done.msg_kind, joined))
+        } else {
+            None
+        }
+    };
+    if let Some((mk, joined)) = assembled {
+        if let Ok(bytes) = URL_SAFE_NO_PAD.decode(&joined)
+            && let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
+            dispatch_room_fs_message(room_id, from_id, &mk, req_id, body);
+        }
+    }
+}
+
+pub async fn room_fs_call(
+    peer_id: String,
+    req: airhand_proto::remote::FsReq,
+) -> Result<airhand_proto::remote::FsResp> {
+    let has_cap = {
+        let guard = active_room().lock().unwrap();
+        let Some(r) = guard.as_ref() else {
+            bail!("尚未连接到文件快传房间");
+        };
+        if !r.ws_connected || !r.peers.contains_key(&peer_id) {
+            bail!("目标设备当前不在快传房间中");
+        }
+        r.peer_fs_caps.contains(&peer_id)
+    };
+    if !has_cap {
+        bail!("对端版本暂不支持房间直连浏览文件，请升级或使用快捷拖放发送");
+    }
+    let req_id = format!("{:032x}", rand::random::<u128>());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    room_fs_waiters()
+        .lock()
+        .unwrap()
+        .insert(req_id.clone(), (peer_id.clone(), tx));
+    struct WaiterCleanup(String);
+    impl Drop for WaiterCleanup {
+        fn drop(&mut self) {
+            room_fs_waiters().lock().unwrap().remove(&self.0);
+        }
+    }
+    let _cleanup = WaiterCleanup(req_id.clone());
+    let body = serde_json::to_value(&req)?;
+    send_room_fs_envelope(&peer_id, "req", &req_id, &body).await?;
+    let resp = tokio::time::timeout(Duration::from_secs(25), rx)
+        .await
+        .context("房间文件请求超时，请检查网络或重试")?
+        .context("对端已断开或离开了房间")?;
+    Ok(resp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn room_test_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
     #[tokio::test]
     async fn independent_recipients_receive_bytes_only_after_their_own_acceptance() {
+        let _guard = room_test_lock().lock().await;
         crate::config::set_drop_auto_accept_runtime(false);
         let (tx, mut events) = mpsc::channel(12);
         let (control, _) = mpsc::unbounded_channel();
@@ -2582,7 +3050,7 @@ mod tests {
             account_owner: Some("test".into()), relay_allowed: Some(true), ws_ticket: Some("test-ticket".into()),
             room_id: name.into(), self_client_id: Some("sender".into()),
             key_bytes: key, key_b64: String::new(), key_fp: String::new(), base_url: String::new(), qr_url: String::new(),
-            ws_connected: true, same_machine_peers: HashSet::new(), peers: [("acceptor".into(), "Device A".into()), ("decliner".into(), "Device B".into())].into_iter().collect(),
+            ws_connected: true, same_machine_peers: HashSet::new(), peer_fs_caps: HashSet::new(), peer_os: HashMap::new(), peer_host_codes: HashMap::new(), peers: [("acceptor".into(), "Device A".into()), ("decliner".into(), "Device B".into())].into_iter().collect(),
             p2p_connected: false, p2p_peer_id: None, p2p_route: None, p2p_peers: HashMap::new(), status_text: String::new(), error_text: None,
             clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
             auto_send_on_join: false, auto_sent_once: false, last_activity: Instant::now(), ctrl_tx: Some(control.clone()), data_tx: Some(tx),
@@ -2599,7 +3067,7 @@ mod tests {
         handle_ws_text(name, &serde_json::json!({
             "type": "peer-joined", "clientId": "other-window", "device": "Local device"
         }).to_string(), &control);
-        send_memory_file_to_room("sample.txt", "text/plain", b"wanted").unwrap();
+        send_memory_file_to_room("sample.txt", "text/plain", b"wanted", None).unwrap();
         let mut offers = HashMap::new();
         for _ in 0..2 {
             let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
@@ -2663,6 +3131,7 @@ mod tests {
 
     #[test]
     fn auto_accept_immediately_accepts_incoming_file_offer() {
+        let _guard = room_test_lock().blocking_lock();
         crate::config::set_drop_auto_accept_runtime(true);
         let (tx, _events) = mpsc::channel(8);
         let (control, _crx) = mpsc::unbounded_channel();
@@ -2672,7 +3141,7 @@ mod tests {
             account_owner: Some("test".into()), relay_allowed: Some(true), ws_ticket: Some("t".into()),
             room_id: name.into(), self_client_id: Some("receiver".into()),
             key_bytes: key, key_b64: String::new(), key_fp: String::new(), base_url: String::new(), qr_url: String::new(),
-            ws_connected: true, same_machine_peers: HashSet::new(),
+            ws_connected: true, same_machine_peers: HashSet::new(), peer_fs_caps: HashSet::new(), peer_os: HashMap::new(), peer_host_codes: HashMap::new(),
             peers: [("sender".into(), "Tablet".into())].into_iter().collect(),
             p2p_connected: false, p2p_peer_id: None, p2p_route: None, p2p_peers: HashMap::new(),
             status_text: String::new(), error_text: None,
@@ -2727,6 +3196,169 @@ mod tests {
         let (base2, _, ws2) = build_urls("http://127.0.0.1:3000/", "ROOM", "k", "host").unwrap();
         assert_eq!(base2, "http://127.0.0.1:3000/");
         assert_eq!(ws2, "ws://127.0.0.1:3000/ws?room=ROOM&device=host&kind=desktop");
+    }
+
+    #[tokio::test]
+    async fn room_fs_single_and_multipart_roundtrip() {
+        let _guard = room_test_lock().lock().await;
+        let (tx, _events) = mpsc::channel(8);
+        let (control, mut crx) = mpsc::unbounded_channel();
+        let key = [42u8; 32];
+        let name = "room-fs-test";
+        let room = RoomState {
+            account_owner: Some("test".into()),
+            relay_allowed: Some(true),
+            ws_ticket: Some("t".into()),
+            room_id: name.into(),
+            self_client_id: Some("local".into()),
+            key_bytes: key,
+            key_b64: String::new(),
+            key_fp: String::new(),
+            base_url: String::new(),
+            qr_url: String::new(),
+            ws_connected: true,
+            same_machine_peers: HashSet::new(),
+            peer_fs_caps: ["peer1".into()].into_iter().collect(),
+            peer_os: HashMap::new(),
+            peer_host_codes: HashMap::new(),
+            peers: [("peer1".into(), "Tablet".into())].into_iter().collect(),
+            p2p_connected: false,
+            p2p_peer_id: None,
+            p2p_route: None,
+            p2p_peers: HashMap::new(),
+            status_text: String::new(),
+            error_text: None,
+            clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
+            auto_send_on_join: false,
+            auto_sent_once: false,
+            last_activity: Instant::now(),
+            ctrl_tx: Some(control),
+            data_tx: Some(tx),
+            stop: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(Notify::new()),
+        };
+        *active_room().lock().unwrap() = Some(room);
+        let before_records = crate::drop_sink::recent_records().len();
+
+        // 1. Single-frame roundtrip
+        let task = tokio::spawn(room_fs_call("peer1".into(), airhand_proto::remote::FsReq::Roots));
+        let sent_msg = tokio::time::timeout(Duration::from_secs(2), crx.recv()).await.unwrap().unwrap();
+        let sent_val: serde_json::Value = serde_json::from_str(sent_msg.to_text().unwrap()).unwrap();
+        let enc: EncPayload = serde_json::from_value(sent_val["payload"].clone()).unwrap();
+        let plain = decrypt_payload(&key, &enc).unwrap();
+        assert!(plain.starts_with(ROOM_FS_PREFIX));
+        let req_env: serde_json::Value = serde_json::from_slice(&plain[ROOM_FS_PREFIX.len()..]).unwrap();
+        let req_id = req_env["id"].as_str().unwrap().to_string();
+        assert_eq!(req_env["k"], "req");
+
+        let resp_body = serde_json::to_value(airhand_proto::remote::FsResp::Roots {
+            roots: vec![],
+            home: "/".into(),
+            sep: "/".into(),
+        }).unwrap();
+        let resp_env = serde_json::json!({ "k": "resp", "id": req_id, "b": resp_body });
+        let mut resp_framed = Vec::from(ROOM_FS_PREFIX);
+        resp_framed.extend_from_slice(&serde_json::to_vec(&resp_env).unwrap());
+        let resp_enc = encrypt_payload(&key, &resp_framed).unwrap();
+        handle_data_text(name, &serde_json::json!({
+            "type": "text", "from": "peer1", "to": "local", "payload": resp_enc
+        }), false);
+        let got = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap().unwrap();
+        assert!(matches!(got, airhand_proto::remote::FsResp::Roots { .. }));
+
+        // 2. Multipart (>50 KiB) response reassembly roundtrip
+        let big_entries: Vec<airhand_proto::remote::FsEntry> = (0..600)
+            .map(|i| airhand_proto::remote::FsEntry {
+                name: format!("file_with_long_name_for_multipart_test_{i:04}.txt"),
+                path: format!("/tmp/file_with_long_name_for_multipart_test_{i:04}.txt"),
+                is_dir: false,
+                size: 1234,
+                mtime: Some(1_700_000_000_000),
+            })
+            .collect();
+        let big_body = serde_json::to_value(airhand_proto::remote::FsResp::Listing {
+            path: "/tmp".into(),
+            parent: Some("/".into()),
+            entries: big_entries.clone(),
+        }).unwrap();
+        let big_bytes = serde_json::to_vec(&big_body).unwrap();
+        assert!(big_bytes.len() > ROOM_FS_SINGLE_MAX_BYTES);
+        let big_task = tokio::spawn(room_fs_call("peer1".into(), airhand_proto::remote::FsReq::List { path: "/tmp".into() }));
+        let sent_msg2 = tokio::time::timeout(Duration::from_secs(2), crx.recv()).await.unwrap().unwrap();
+        let sent_val2: serde_json::Value = serde_json::from_str(sent_msg2.to_text().unwrap()).unwrap();
+        let enc2: EncPayload = serde_json::from_value(sent_val2["payload"].clone()).unwrap();
+        let plain2 = decrypt_payload(&key, &enc2).unwrap();
+        let req_env2: serde_json::Value = serde_json::from_slice(&plain2[ROOM_FS_PREFIX.len()..]).unwrap();
+        let req_id2 = req_env2["id"].as_str().unwrap().to_string();
+
+        let encoded = URL_SAFE_NO_PAD.encode(&big_bytes);
+        let total = encoded.len().div_ceil(ROOM_FS_PART_CHARS);
+        assert!(total >= 2);
+        for idx in 0..total {
+            let s = idx * ROOM_FS_PART_CHARS;
+            let e = (s + ROOM_FS_PART_CHARS).min(encoded.len());
+            let part = serde_json::json!({
+                "k": "part", "id": req_id2, "m": "resp", "i": idx, "n": total, "d": &encoded[s..e]
+            });
+            let mut framed = Vec::from(ROOM_FS_PREFIX);
+            framed.extend_from_slice(&serde_json::to_vec(&part).unwrap());
+            let penc = encrypt_payload(&key, &framed).unwrap();
+            handle_data_text(name, &serde_json::json!({
+                "type": "text", "from": "peer1", "to": "local", "payload": penc
+            }), false);
+        }
+        let got_big = tokio::time::timeout(Duration::from_secs(2), big_task).await.unwrap().unwrap().unwrap();
+        match got_big {
+            airhand_proto::remote::FsResp::Listing { entries, .. } => assert_eq!(entries.len(), 600),
+            other => panic!("unexpected listing response: {other:?}"),
+        }
+        assert_eq!(crate::drop_sink::recent_records().len(), before_records);
+        cleanup_room_state();
+    }
+
+    #[tokio::test]
+    async fn room_fs_refuses_peer_without_fs_cap() {
+        let _guard = room_test_lock().lock().await;
+        let (tx, _events) = mpsc::channel(4);
+        let (control, _crx) = mpsc::unbounded_channel();
+        let key = [11u8; 32];
+        let name = "room-fs-nocap";
+        let room = RoomState {
+            account_owner: Some("test".into()),
+            relay_allowed: Some(true),
+            ws_ticket: Some("t".into()),
+            room_id: name.into(),
+            self_client_id: Some("local".into()),
+            key_bytes: key,
+            key_b64: String::new(),
+            key_fp: String::new(),
+            base_url: String::new(),
+            qr_url: String::new(),
+            ws_connected: true,
+            same_machine_peers: HashSet::new(),
+            peer_fs_caps: HashSet::new(),
+            peer_os: HashMap::new(),
+            peer_host_codes: HashMap::new(),
+            peers: [("legacy".into(), "Old Web".into())].into_iter().collect(),
+            p2p_connected: false,
+            p2p_peer_id: None,
+            p2p_route: None,
+            p2p_peers: HashMap::new(),
+            status_text: String::new(),
+            error_text: None,
+            clip_preview: ClipboardPreview { kind: String::new(), summary: String::new(), text: None, image_width: None, image_height: None },
+            auto_send_on_join: false,
+            auto_sent_once: false,
+            last_activity: Instant::now(),
+            ctrl_tx: Some(control),
+            data_tx: Some(tx),
+            stop: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(Notify::new()),
+        };
+        *active_room().lock().unwrap() = Some(room);
+        let err = room_fs_call("legacy".into(), airhand_proto::remote::FsReq::Roots).await;
+        assert!(err.is_err());
+        cleanup_room_state();
     }
 
     #[test]

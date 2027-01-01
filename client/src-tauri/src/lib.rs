@@ -2955,6 +2955,8 @@ pub fn run() {
             scandrop_send_text,
             scandrop_send_blob,
             scandrop_send_files,
+            scandrop_send_files_to,
+            scandrop_fs_call,
             scandrop_clear_records,
             scandrop_remove_record,
             scandrop_refresh,
@@ -3703,24 +3705,45 @@ async fn drop_record_transfer(
     .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-async fn local_fs_call(req: airhand_proto::remote::FsReq) -> airhand_proto::remote::FsResp {
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn current_host_code(app: &AppHandle) -> Option<String> {
+    let code = app.state::<AppState>().hub.borrow().host.code?;
+    Some(format!("{code:06}"))
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn current_host_code(_app: &AppHandle) -> Option<String> {
+    None
+}
+
+pub(crate) fn handle_local_fs(req: airhand_proto::remote::FsReq) -> airhand_proto::remote::FsResp {
     #[cfg(not(target_os = "ios"))]
     {
-        tokio::task::spawn_blocking(move || host::fs::handle_fs(req))
-            .await
-            .unwrap_or_else(|e| airhand_proto::remote::FsResp::Err {
-                message: e.to_string(),
-            })
+        host::fs::handle_fs(req)
     }
     #[cfg(target_os = "ios")]
     {
-        tokio::task::spawn_blocking(move || ios_local_fs_call(req))
-            .await
-            .unwrap_or_else(|e| airhand_proto::remote::FsResp::Err {
-                message: e.to_string(),
-            })
+        ios_local_fs_call(req)
     }
+}
+
+#[tauri::command]
+async fn local_fs_call(req: airhand_proto::remote::FsReq) -> airhand_proto::remote::FsResp {
+    tokio::task::spawn_blocking(move || handle_local_fs(req))
+        .await
+        .unwrap_or_else(|e| airhand_proto::remote::FsResp::Err {
+            message: e.to_string(),
+        })
+}
+
+#[tauri::command]
+async fn scandrop_fs_call(
+    peer_id: String,
+    req: airhand_proto::remote::FsReq,
+) -> Result<airhand_proto::remote::FsResp, String> {
+    scandrop::room_fs_call(peer_id, req)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(target_os = "ios")]
@@ -4022,7 +4045,7 @@ fn percent_decode_header(raw: &str) -> String {
 
 #[tauri::command]
 async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let (name, mime, data) = match request.body() {
+    let (name, mime, data, peer_id) = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => {
             let headers = request.headers();
             let name = headers
@@ -4037,7 +4060,12 @@ async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), Stri
                 .map(str::to_string)
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "application/octet-stream".to_string());
-            (name, mime, bytes.clone())
+            let peer_id = headers
+                .get("x-airhand-peer")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| percent_decode_header(s).trim().to_string())
+                .filter(|s| !s.is_empty());
+            (name, mime, bytes.clone(), peer_id)
         }
         tauri::ipc::InvokeBody::Json(val) => {
             let name = val
@@ -4050,6 +4078,11 @@ async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), Stri
                 .and_then(|v| v.as_str())
                 .unwrap_or("application/octet-stream")
                 .to_string();
+            let peer_id = val
+                .get("peerId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             let data: Vec<u8> = val
                 .get("data")
                 .and_then(|v| v.as_array())
@@ -4059,13 +4092,15 @@ async fn scandrop_send_blob(request: tauri::ipc::Request<'_>) -> Result<(), Stri
                         .collect()
                 })
                 .ok_or_else(|| "missing file data".to_string())?;
-            (name, mime, data)
+            (name, mime, data, peer_id)
         }
     };
-    tauri::async_runtime::spawn_blocking(move || scandrop::send_blob_file(&name, &mime, data))
-        .await
-        .map_err(|e| format!("{e:#}"))?
-        .map_err(|e| format!("{e:#}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        scandrop::send_blob_file_to(&name, &mime, data, peer_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))?
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -4076,6 +4111,18 @@ async fn scandrop_send_files(paths: Vec<String>) -> Result<(), String> {
         .await
         .map_err(|e| format!("{e:#}"))?
         .map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn scandrop_send_files_to(paths: Vec<String>, peer_id: Option<String>) -> Result<(), String> {
+    let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        scandrop::send_local_files_to(bufs, peer_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))?
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

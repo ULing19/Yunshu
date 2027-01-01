@@ -1107,6 +1107,18 @@ fun TransferTab(
                 DualPaneFileBrowser(
                     devices = devices,
                     isWide = isWide,
+                    onQuickSendFiles = { pickDropFiles.launch(arrayOf("*/*")) },
+                    onQuickSendImages = { pickDropImages.launch("image/*") },
+                    onQuickSendClipboard = {
+                        val txt = app.clipboard.read()?.trim().orEmpty()
+                        if (txt.isEmpty()) {
+                            Toast.makeText(ctx, R.string.dp_clip_empty, Toast.LENGTH_SHORT).show()
+                        } else if (!app.scandrop.sendText(txt)) {
+                            Toast.makeText(ctx, R.string.clip_files_no_target, Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(ctx, R.string.drop_sent, Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     modifier = Modifier
                         .widthIn(max = if (isWide) 1360.dp else ContentMaxWidth)
                         .fillMaxWidth()

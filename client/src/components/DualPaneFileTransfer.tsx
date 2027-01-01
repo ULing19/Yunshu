@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { api, type FsEntry, type FsReq, type FsResp, type FsRoot, type SavedDevice } from "../lib/api";
+import { api, type FsEntry, type FsReq, type FsResp, type FsRoot, type RoomPeerInfo, type SavedDevice } from "../lib/api";
 import { openIosUrl, shareIosFile, writeIosClipboard } from "../lib/download";
 import { deviceOs, deviceTitle, isSameDevice } from "../lib/devices";
 import {
@@ -32,6 +32,7 @@ import { useRemoteDevices, useStore } from "../lib/store";
 import {
   IconArrowRight,
   IconCheck,
+  IconChevron,
   IconClose,
   IconCopy,
   IconDrop,
@@ -39,10 +40,13 @@ import {
   IconEye,
   IconFileText,
   IconFolder,
+  IconMonitor,
   IconPencil,
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconServer,
+  IconSwap,
   IconTerminal,
 } from "./Icons";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
@@ -81,20 +85,26 @@ export interface DropHistoryRecord {
   peerName?: string | null;
 }
 
+type TransportKind = "local" | "live" | "room-p2p" | "room-ws" | "host" | "locked" | "offline";
+
 interface EndpointOption {
-  id: string; // "local" or device code
+  id: string; // "local", device code, or "room:<clientId>"
   label: string;
   sub: string;
   osKind: "win" | "mac" | "linux" | "android" | "ios" | "local";
+  transportKind: TransportKind;
   online: boolean;
   locked: boolean;
   live: boolean;
+  browsable: boolean;
   device?: SavedDevice;
+  roomPeer?: RoomPeerInfo;
 }
 
 interface FsAdapter {
   id: string;
   label: string;
+  chunkSize: number;
   call(req: FsReq): Promise<FsResp>;
   dispose(): void;
 }
@@ -161,10 +171,50 @@ function osShortBadge(kind: EndpointOption["osKind"]): string {
   }
 }
 
+const ROOM_FS_CHUNK_SIZE = 32 * 1024;
+
+function normalizeOsKind(raw?: string | null): EndpointOption["osKind"] {
+  if (!raw) return "linux";
+  const k = raw.toLowerCase();
+  if (k === "win" || k === "windows") return "win";
+  if (k === "mac" || k === "macos" || k === "darwin") return "mac";
+  if (k === "android") return "android";
+  if (k === "ios" || k === "ipad" || k === "iphone") return "ios";
+  const d = deviceOs(raw);
+  if (d === "win" || d === "mac" || d === "android" || d === "ios") return d;
+  return "linux";
+}
+
+function OsMiniIcon({ kind }: { kind: EndpointOption["osKind"] }) {
+  if (kind === "android" || kind === "ios") {
+    return (
+      <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
+        <path d="M11 18.5h2" />
+      </svg>
+    );
+  }
+  if (kind === "linux") return <IconServer size={13} />;
+  return <IconMonitor size={13} />;
+}
+
+function transportBadgeLabel(kind: TransportKind, t: ReturnType<typeof useT>): string {
+  switch (kind) {
+    case "local": return t("dp.badgeLocal");
+    case "live": return t("dp.badgeLive");
+    case "room-p2p": return t("dp.badgeP2p");
+    case "room-ws": return t("dp.badgeRoom");
+    case "host": return t("dp.badgeHost");
+    case "locked": return t("dp.badgeLocked");
+    default: return t("dp.badgeOffline");
+  }
+}
+
 function createLocalAdapter(label: string): FsAdapter {
   return {
     id: "local",
     label,
+    chunkSize: FS_CHUNK_SIZE,
     call: async (req) => {
       if (!api.localFsCall) {
         return { kind: "err", message: "local filesystem unavailable" };
@@ -175,16 +225,154 @@ function createLocalAdapter(label: string): FsAdapter {
   };
 }
 
-async function createRemoteAdapter(device: SavedDevice): Promise<FsAdapter> {
+function createRoomAdapter(id: string, peer: RoomPeerInfo): FsAdapter {
+  return {
+    id,
+    label: peer.name,
+    chunkSize: ROOM_FS_CHUNK_SIZE,
+    call: async (req) => {
+      if (!api.scandrop?.fsCall) {
+        return { kind: "err", message: "room filesystem unavailable" };
+      }
+      return await api.scandrop.fsCall(peer.id, req);
+    },
+    dispose: () => {},
+  };
+}
+
+async function createRemoteAdapter(id: string, device: SavedDevice): Promise<FsAdapter> {
   const target = targetFromDevice(device);
   const link = new RemoteToolLink();
   await link.connect(target);
   return {
-    id: device.code,
+    id,
     label: deviceTitle(device),
+    chunkSize: FS_CHUNK_SIZE,
     call: (req) => link.fsCall(req),
     dispose: () => link.dispose(),
   };
+}
+
+function DevicePicker({
+  endpoints,
+  selectedId,
+  otherId,
+  otherSideLabel,
+  onSelect,
+}: {
+  endpoints: EndpointOption[];
+  selectedId: string;
+  otherId: string;
+  otherSideLabel: string;
+  onSelect: (id: string) => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const current = endpoints.find((e) => e.id === selectedId);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const localItems = endpoints.filter((e) => e.id === "local");
+  const onlineItems = endpoints.filter((e) => e.id !== "local" && e.online);
+  const offlineItems = endpoints.filter((e) => e.id !== "local" && !e.online);
+
+  const renderItem = (ep: EndpointOption) => {
+    const selected = ep.id === selectedId;
+    const isOther = ep.id === otherId;
+    return (
+      <button
+        key={ep.id}
+        type="button"
+        className={`dp2-picker-item ${selected ? "selected" : ""}`}
+        onClick={() => {
+          setOpen(false);
+          onSelect(ep.id);
+        }}
+      >
+        <span className={`dp2-picker-os ${ep.online ? "on" : ""}`}>
+          <OsMiniIcon kind={ep.osKind} />
+          <span className={`dp2-picker-dot ${ep.online ? "on" : ep.locked ? "lock" : ""}`} />
+        </span>
+        <span className="dp2-picker-item-copy">
+          <span className="dp2-picker-item-name ellipsis">{ep.label}</span>
+          <span className="dp2-picker-item-sub ellipsis">
+            {ep.sub}
+            {isOther ? ` · ${otherSideLabel}` : ""}
+          </span>
+        </span>
+        <span className={`dp2-ch-pill ${ep.transportKind}`}>
+          {transportBadgeLabel(ep.transportKind, t)}
+        </span>
+        {selected && <IconCheck size={13} />}
+      </button>
+    );
+  };
+
+  return (
+    <div className="dp2-picker" ref={wrapRef}>
+      <button
+        type="button"
+        className={`dp2-picker-trigger ${open ? "open" : ""}`}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-label={t("dp.selectDevice")}
+      >
+        <span className={`dp2-picker-os ${current?.online ? "on" : ""}`}>
+          <OsMiniIcon kind={current?.osKind ?? "local"} />
+          <span className={`dp2-picker-dot ${current?.online ? "on" : current?.locked ? "lock" : ""}`} />
+        </span>
+        <span className="dp2-picker-label ellipsis">
+          {current?.label || t("dp.selectDevice")}
+        </span>
+        {current && (
+          <span className={`dp2-ch-pill ${current.transportKind}`}>
+            {transportBadgeLabel(current.transportKind, t)}
+          </span>
+        )}
+        <span className="dp2-picker-chev">
+          <IconChevron size={13} />
+        </span>
+      </button>
+
+      {open && (
+        <div className="dp2-picker-pop" role="listbox">
+          {localItems.length > 0 && (
+            <>
+              <div className="dp2-picker-group-label">{t("dp.groupLocal")}</div>
+              {localItems.map(renderItem)}
+            </>
+          )}
+          {onlineItems.length > 0 && (
+            <>
+              <div className="dp2-picker-group-label">{t("dp.groupOnline")} ({onlineItems.length})</div>
+              {onlineItems.map(renderItem)}
+            </>
+          )}
+          {offlineItems.length > 0 && (
+            <>
+              <div className="dp2-picker-group-label">{t("dp.groupOffline")} ({offlineItems.length})</div>
+              {offlineItems.map(renderItem)}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function rootDisplayLabel(r: FsRoot, t: ReturnType<typeof useT>): string {
@@ -209,7 +397,9 @@ function PaneView({
   side,
   endpoints,
   selectedId,
+  otherId,
   onSelectId,
+  onSwapPanes,
   adapter,
   cwd,
   sep,
@@ -228,6 +418,7 @@ function PaneView({
   onSendSelected,
   onDropFromOtherPane,
   onUploadLocalFiles,
+  onQuickSendFiles,
   onOpenTerminal,
   canSend,
   refreshTick,
@@ -235,7 +426,9 @@ function PaneView({
   side: "left" | "right";
   endpoints: EndpointOption[];
   selectedId: string;
+  otherId: string;
   onSelectId: (id: string) => void;
+  onSwapPanes: () => void;
   adapter: FsAdapter | null;
   cwd: string;
   sep: string;
@@ -254,6 +447,7 @@ function PaneView({
   onSendSelected: () => void;
   onDropFromOtherPane: () => void;
   onUploadLocalFiles: (files: File[]) => void;
+  onQuickSendFiles?: (files: File[], targetPeerId?: string | null) => void;
   onOpenTerminal?: () => void;
   canSend: boolean;
   refreshTick: number;
@@ -362,7 +556,8 @@ function PaneView({
   };
 
   const isPermErr = !!error && error.includes("PERMISSION_REQUIRED");
-  const isDesktopRemote = !!currentEp && currentEp.id !== "local" && currentEp.osKind !== "android" && currentEp.osKind !== "ios";
+  const isDesktopRemote = !!currentEp && currentEp.id !== "local" && currentEp.osKind !== "android" && currentEp.osKind !== "ios" && !!currentEp.device;
+  const isQuickOnlyPeer = !!currentEp && !!currentEp.roomPeer && !currentEp.browsable;
 
   return (
     <section
@@ -384,47 +579,33 @@ function PaneView({
           return;
         }
         const files = Array.from(e.dataTransfer.files || []);
-        if (files.length > 0 && adapter && !isRoot) {
+        if (files.length === 0) return;
+        if (isQuickOnlyPeer || (currentEp?.roomPeer && isRoot)) {
+          onQuickSendFiles?.(files, currentEp?.roomPeer?.id ?? null);
+        } else if (adapter && !isRoot) {
           onUploadLocalFiles(files);
         }
       }}
     >
-      {/* Pane Header: Device Selector + Quick Toolbar */}
+      {/* Pane Header: Custom Grouped Device Picker + Swap + Quick Toolbar */}
       <div className="dp2-pane-head">
-        <div className="dp2-device-pick">
-          <span
-            className={`dp2-status-dot ${
-              currentEp?.id === "local" || currentEp?.online
-                ? "on"
-                : currentEp?.locked
-                  ? "lock"
-                  : ""
-            }`}
-          />
-          <select
-            className="dp2-device-select"
-            value={selectedId}
-            aria-label={t("dp.selectDevice")}
-            onChange={(e) => onSelectId(e.target.value)}
-          >
-            {endpoints.map((ep) => (
-              <option key={ep.id} value={ep.id}>
-                [{osShortBadge(ep.osKind)}] {ep.label}
-                {ep.id !== "local"
-                  ? ep.live
-                    ? ` · ${t("dp.online")}`
-                    : ep.online
-                      ? ` · ${t("dp.online")}`
-                      : ep.locked
-                        ? ` · ${t("dp.locked")}`
-                        : ` · ${t("dp.offline")}`
-                  : ""}
-              </option>
-            ))}
-          </select>
-        </div>
+        <DevicePicker
+          endpoints={endpoints}
+          selectedId={selectedId}
+          otherId={otherId}
+          otherSideLabel={t(side === "left" ? "dp.inRight" : "dp.inLeft")}
+          onSelect={onSelectId}
+        />
 
         <div className="dp2-pane-tools">
+          <button
+            type="button"
+            className="icon-btn dp2-swap-btn"
+            title={t("dp.swapPanes")}
+            onClick={onSwapPanes}
+          >
+            <IconSwap size={13} />
+          </button>
           <button
             type="button"
             className="icon-btn dp2-tool-btn"
@@ -515,18 +696,44 @@ function PaneView({
         </div>
       </div>
 
-      {/* UU Table */}
+      {/* UU Table or Quick-Drop-Only Room Peer Card */}
       <div className="dp2-table-wrap">
         {!selectedId ? (
           <div className="dp2-empty muted small">{t("dp.notConnected")}</div>
+        ) : isQuickOnlyPeer ? (
+          <div className="dp2-quick-peer-card">
+            <span className="dp2-quick-peer-icon">
+              <IconDrop size={20} />
+            </span>
+            <strong>{t("dp.roomQuickOnlyTitle", { name: currentEp?.label || "" })}</strong>
+            <span className="muted small" style={{ maxWidth: 280 }}>{t("dp.roomQuickOnlyHint")}</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <IconDrop size={12} /> {t("dp.pickFiles")}
+            </button>
+          </div>
         ) : loading && rows.length === 0 ? (
           <div className="dp2-empty muted small">{t("dp.connecting")}</div>
         ) : error ? (
           <div className="dp2-empty dp2-err-box">
             <span className="small">{isPermErr ? t("dp.permissionHint") : error}</span>
-            <button type="button" className="btn btn-sm" onClick={onRefresh}>
-              <IconRefresh size={12} /> {t("dp.refresh")}
-            </button>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
+              <button type="button" className="btn btn-sm" onClick={onRefresh}>
+                <IconRefresh size={12} /> {t("dp.refresh")}
+              </button>
+              {currentEp?.roomPeer && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <IconDrop size={12} /> {t("dp.pickFiles")}
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <table className="dp2-table">
@@ -677,13 +884,18 @@ function PaneView({
             onChange={(e) => {
               const files = Array.from(e.target.files || []);
               e.target.value = "";
-              if (files.length > 0) onUploadLocalFiles(files);
+              if (files.length === 0) return;
+              if (isQuickOnlyPeer || (currentEp?.roomPeer && isRoot)) {
+                onQuickSendFiles?.(files, currentEp?.roomPeer?.id ?? null);
+              } else {
+                onUploadLocalFiles(files);
+              }
             }}
           />
           <button
             type="button"
             className="btn btn-sm"
-            disabled={!adapter || isRoot}
+            disabled={!isQuickOnlyPeer && !(currentEp?.roomPeer && isRoot) && (!adapter || isRoot)}
             onClick={() => fileInputRef.current?.click()}
           >
             <IconDrop size={12} />
@@ -763,6 +975,10 @@ function PaneView({
 }
 
 export function DualPaneFileTransfer({
+  roomPeers = [],
+  wsConnected = false,
+  onQuickSendPaths,
+  onQuickSendBrowserFiles,
   incomingOffers,
   activeBridgeTransfers,
   records,
@@ -774,6 +990,10 @@ export function DualPaneFileTransfer({
   onCopyRecord,
   onNotify,
 }: {
+  roomPeers?: RoomPeerInfo[];
+  wsConnected?: boolean;
+  onQuickSendPaths?: (paths: string[], targetPeerId?: string | null) => Promise<void>;
+  onQuickSendBrowserFiles?: (files: File[], targetPeerId?: string | null) => Promise<void>;
   incomingOffers: IncomingOfferItem[];
   activeBridgeTransfers: ActiveBridgeTransfer[];
   records: DropHistoryRecord[];
@@ -804,18 +1024,21 @@ export function DualPaneFileTransfer({
     return release;
   }, [candSig, online, accountLoggedIn]);
 
-  // Include ALL room devices (Windows, macOS, Linux, Android, iOS) — never hide mobile peers!
+  // Merge local + ScanDrop room peers (code-free!) + saved devices (dedup by hostCode or name)
   const endpoints = useMemo<EndpointOption[]>(() => {
     void previewRev;
+    const matchedRoomIds = new Set<string>();
     const out: EndpointOption[] = [
       {
         id: "local",
         label: t("dp.localDevice"),
         sub: IOS ? "iOS" : "Local",
         osKind: IOS ? "ios" : "local",
+        transportKind: "local",
         online: true,
         locked: false,
         live: true,
+        browsable: true,
       },
     ];
     const dedup: SavedDevice[] = [];
@@ -826,35 +1049,87 @@ export function DualPaneFileTransfer({
     for (const d of dedup) {
       const live = sessions.some((s) => s.state === "live" && isSameDevice(s, d));
       const st = getDevicePreviewStatus(d);
-      const osRaw = deviceOs(d.os);
-      const osKind: EndpointOption["osKind"] =
-        osRaw === "win" || osRaw === "mac" || osRaw === "android" || osRaw === "ios"
-          ? osRaw
-          : "linux";
+      const title = deviceTitle(d);
+      const roomPeer = roomPeers.find(
+        (rp) =>
+          (rp.hostCode && rp.hostCode === d.code) ||
+          rp.name.trim().toLowerCase() === title.trim().toLowerCase(),
+      );
+      if (roomPeer) matchedRoomIds.add(roomPeer.id);
+      const hostOnline = live || st === "online";
+      const isLocked = st === "locked";
+      const isOnline = hostOnline || !!roomPeer;
+      const transportKind: TransportKind = live
+        ? "live"
+        : roomPeer?.p2p
+          ? "room-p2p"
+          : roomPeer
+            ? "room-ws"
+            : hostOnline
+              ? "host"
+              : isLocked
+                ? "locked"
+                : "offline";
+      const osKind = normalizeOsKind(d.os || roomPeer?.os);
       out.push({
         id: d.code,
-        label: deviceTitle(d),
-        sub: d.os || d.code,
+        label: title,
+        sub: d.os || osShortBadge(osKind),
         osKind,
-        online: live || st === "online",
-        locked: st === "locked",
+        transportKind,
+        online: isOnline,
+        locked: isLocked && !roomPeer,
         live,
+        browsable: hostOnline || !!roomPeer?.fsCap || !roomPeer,
         device: d,
+        roomPeer,
       });
     }
-    // Sort online/live peers first
+    // Add room peers not present in saved devices list (e.g. freshly opened tablet/iPhone or scanned device)
+    for (const rp of roomPeers) {
+      if (matchedRoomIds.has(rp.id)) continue;
+      const osKind = normalizeOsKind(rp.os);
+      out.push({
+        id: `room:${rp.id}`,
+        label: rp.name,
+        sub: osShortBadge(osKind),
+        osKind,
+        transportKind: rp.p2p ? "room-p2p" : "room-ws",
+        online: true,
+        locked: false,
+        live: false,
+        browsable: rp.fsCap,
+        roomPeer: rp,
+      });
+    }
+    const rank = (e: EndpointOption) =>
+      e.transportKind === "live"
+        ? 0
+        : e.transportKind === "room-p2p"
+          ? 1
+          : e.transportKind === "room-ws"
+            ? 2
+            : e.transportKind === "host"
+              ? 3
+              : e.transportKind === "locked"
+                ? 4
+                : 5;
     return [
       out[0],
-      ...out.slice(1).sort((a, b) => Number(b.live || b.online) - Number(a.live || a.online)),
+      ...out.slice(1).sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label)),
     ];
-  }, [remoteDevices, sessions, previewRev, t]);
+  }, [remoteDevices, roomPeers, sessions, previewRev, t]);
+
+  const endpointsRef = useRef<EndpointOption[]>(endpoints);
+  endpointsRef.current = endpoints;
 
   const [leftId, setLeftId] = useState("local");
   const [rightId, setRightId] = useState("");
 
   useEffect(() => {
     if (rightId && endpoints.some((e) => e.id === rightId)) return;
-    const firstPeer = endpoints.find((e) => e.id !== "local" && (e.live || e.online)) ?? endpoints.find((e) => e.id !== "local");
+    const firstOnline = endpoints.find((e) => e.id !== "local" && e.online);
+    const firstPeer = firstOnline ?? endpoints.find((e) => e.id !== "local");
     if (firstPeer) setRightId(firstPeer.id);
   }, [endpoints, rightId]);
 
@@ -864,15 +1139,39 @@ export function DualPaneFileTransfer({
   const ensureAdapter = useCallback(
     async (id: string): Promise<FsAdapter> => {
       if (id === "local") return localAdapter;
+      const ep = endpointsRef.current.find((e) => e.id === id);
+      if (!ep) throw new Error("device not found");
       const existing = adaptersRef.current.get(id);
       if (existing) return existing;
-      const ep = endpoints.find((e) => e.id === id);
-      if (!ep?.device) throw new Error("device not found");
-      const created = await createRemoteAdapter(ep.device);
-      adaptersRef.current.set(id, created);
-      return created;
+
+      // Smart priority: active remote control session -> code-free room FS -> host control code (with room fallback)
+      if (ep.live && ep.device) {
+        const created = await createRemoteAdapter(id, ep.device);
+        adaptersRef.current.set(id, created);
+        return created;
+      }
+      if (ep.roomPeer?.fsCap) {
+        const created = createRoomAdapter(id, ep.roomPeer);
+        adaptersRef.current.set(id, created);
+        return created;
+      }
+      if (ep.device) {
+        try {
+          const created = await createRemoteAdapter(id, ep.device);
+          adaptersRef.current.set(id, created);
+          return created;
+        } catch (err) {
+          if (ep.roomPeer?.fsCap) {
+            const fallback = createRoomAdapter(id, ep.roomPeer);
+            adaptersRef.current.set(id, fallback);
+            return fallback;
+          }
+          throw err;
+        }
+      }
+      throw new Error(t("dp.roomNoFs"));
     },
-    [endpoints, localAdapter],
+    [localAdapter, t],
   );
 
   useEffect(() => {
@@ -936,6 +1235,11 @@ export function DualPaneFileTransfer({
         setter((prev) => ({ ...prev, adapter: null, cwd: "", roots: [], entries: [], loading: false, error: null, selected: new Set() }));
         return;
       }
+      const ep = endpointsRef.current.find((e) => e.id === id);
+      if (ep?.roomPeer && !ep.browsable) {
+        setter((prev) => ({ ...prev, adapter: null, cwd: "", roots: [], entries: [], loading: false, error: null, selected: new Set() }));
+        return;
+      }
       if (forceReconnect && id !== "local") {
         adaptersRef.current.get(id)?.dispose();
         adaptersRef.current.delete(id);
@@ -965,6 +1269,31 @@ export function DualPaneFileTransfer({
   useEffect(() => {
     void initPane("right", rightId);
   }, [rightId]);
+
+  // Auto-bind or auto-reconnect right pane when a room peer joins or upgrades fsCap while right pane is idle/errored
+  const roomSig = roomPeers.map((p) => `${p.id}:${p.fsCap ? 1 : 0}:${p.p2p ? 1 : 0}`).join("|");
+  useEffect(() => {
+    if (!wsConnected || roomPeers.length === 0) return;
+    const cur = endpointsRef.current.find((e) => e.id === rightId);
+    if (!cur || (!cur.online && !rightState.adapter) || (rightState.error && cur.roomPeer?.fsCap)) {
+      const target =
+        (cur?.roomPeer?.fsCap ? cur : undefined) ??
+        endpointsRef.current.find((e) => e.id !== "local" && e.id !== leftId && e.roomPeer?.fsCap) ??
+        endpointsRef.current.find((e) => e.id !== "local" && e.id !== leftId && e.online);
+      if (target) {
+        if (target.id === rightId) {
+          void initPane("right", target.id, true);
+        } else {
+          setRightId(target.id);
+        }
+      }
+    }
+  }, [roomSig, wsConnected]);
+
+  const swapPanes = () => {
+    setLeftId(rightId);
+    setRightId(leftId);
+  };
 
   // ── Chunked Transfer Queue Engine (supports Pause / Resume / Cancel / Folder Recursion) ──
   const [tasks, setTasks] = useState<TransferTask[]>([]);
@@ -1100,7 +1429,8 @@ export function DualPaneFileTransfer({
             patchTask(task.id, { status: "paused", offset, speedBps: 0 });
             return;
           }
-          const rd = await srcAdapter.call({ op: "read", path: task.srcPath, offset, len: FS_CHUNK_SIZE });
+          const chunkSize = Math.min(srcAdapter.chunkSize, dstAdapter.chunkSize);
+          const rd = await srcAdapter.call({ op: "read", path: task.srcPath, offset, len: chunkSize });
           if (rd.kind === "err") throw new Error(rd.message);
           if (rd.kind !== "data") throw new Error("unexpected read response");
           total = rd.total || total;
@@ -1250,60 +1580,100 @@ export function DualPaneFileTransfer({
     [leftState, rightState, leftId, rightId, onNotify, t, pumpQueue],
   );
 
-  // Native OS file drop onto left or right pane (desktop Tauri)
+  // Native OS file drop onto Quick-Drop strip OR left/right panes (desktop Tauri)
   useEffect(() => {
     if (!USE_NATIVE_OS_DROP) return;
     let alive = true;
+    const clearHover = () => {
+      document.querySelectorAll(".dp2-dropstrip.drag-over, .dp2-pane.drag-over").forEach((el) => {
+        el.classList.remove("drag-over");
+      });
+    };
     const unlisten = getCurrentWebviewWindow()
       .onDragDropEvent((ev) => {
-        if (!alive || ev.payload.type !== "drop") return;
-        const pos = ev.payload.position;
+        if (!alive) return;
+        const payload = ev.payload;
+        if (payload.type === "leave") {
+          clearHover();
+          return;
+        }
         const scale = devicePixelRatio || 1;
-        const el = document.elementFromPoint(pos.x / scale, pos.y / scale);
+        const el = document.elementFromPoint(payload.position.x / scale, payload.position.y / scale);
+        const quickEl = el?.closest("[data-quick-drop]") as HTMLElement | null;
         const paneEl = el?.closest("[data-pane-side]") as HTMLElement | null;
+        if (payload.type === "enter" || payload.type === "over") {
+          clearHover();
+          if (quickEl) quickEl.classList.add("drag-over");
+          else if (paneEl) paneEl.classList.add("drag-over");
+          return;
+        }
+        clearHover();
+        const paths = payload.paths || [];
+        if (paths.length === 0) return;
+        if (quickEl) {
+          void onQuickSendPaths?.(paths, null);
+          return;
+        }
         if (!paneEl) return;
         const side = paneEl.dataset.paneSide as "left" | "right";
-        const paths = ev.payload.paths || [];
-        if (paths.length === 0) return;
         const dst = side === "left" ? leftState : rightState;
         const dstId = side === "left" ? leftId : rightId;
+        const dstEp = endpointsRef.current.find((e) => e.id === dstId);
+        // Room peer at root or quick-only peer -> direct code-free ScanDrop send!
+        if (dstEp?.roomPeer && (!dstEp.browsable || !dst.cwd)) {
+          void onQuickSendPaths?.(paths, dstEp.roomPeer.id);
+          return;
+        }
         if (!dst.adapter || !dst.cwd) {
           onNotify(t("dp.needDestPath"));
           return;
         }
-        const newTasks: TransferTask[] = paths.map((p) => {
-          const name = p.split(/[\\/]/).pop() || "file";
-          return {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            name,
-            isDir: false,
-            srcId: "local",
-            srcLabel: t("dp.localDevice"),
-            srcPath: p,
-            srcSep: p.includes("\\") ? "\\" : "/",
-            dstId,
-            dstLabel: dst.adapter!.label,
-            dstDir: dst.cwd,
-            dstPath: joinRemotePath(dst.cwd, name, dst.sep),
-            dstSep: dst.sep,
-            totalBytes: 0,
-            transferredBytes: 0,
-            speedBps: 0,
-            status: "queued",
-            offset: 0,
-            targetPane: side,
-          };
-        });
-        setTasks((prev) => [...newTasks, ...prev]);
-        onNotify(t("dp.transferStarted", { count: newTasks.length }));
-        window.setTimeout(() => void pumpQueue(), 20);
+        void (async () => {
+          const newTasks: TransferTask[] = [];
+          for (const p of paths) {
+            const name = p.split(/[\\/]/).pop() || "file";
+            let isDir = false;
+            if (api.localFsCall) {
+              try {
+                const probe = await api.localFsCall({ op: "list", path: p });
+                if (probe.kind === "listing") isDir = true;
+              } catch {}
+            }
+            newTasks.push({
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              name,
+              isDir,
+              srcId: "local",
+              srcLabel: t("dp.localDevice"),
+              srcPath: p,
+              srcSep: p.includes("\\") ? "\\" : "/",
+              dstId,
+              dstLabel: dst.adapter!.label,
+              dstDir: dst.cwd,
+              dstPath: joinRemotePath(dst.cwd, name, dst.sep),
+              dstSep: dst.sep,
+              totalBytes: 0,
+              transferredBytes: 0,
+              speedBps: 0,
+              status: "queued",
+              offset: 0,
+              targetPane: side,
+            });
+          }
+          setTasks((prev) => [...newTasks, ...prev]);
+          const firstDir = newTasks.find((tk) => tk.isDir);
+          if (firstDir) onNotify(t("dp.dirDroppedQueued", { name: firstDir.name }));
+          else onNotify(t("dp.transferStarted", { count: newTasks.length }));
+          window.setTimeout(() => void pumpQueue(), 20);
+        })();
       })
       .catch(() => () => {});
     return () => {
       alive = false;
+      clearHover();
       void unlisten.then((fn) => fn());
     };
-  }, [leftState, rightState, leftId, rightId, onNotify, t, pumpQueue]);
+  }, [leftState, rightState, leftId, rightId, onQuickSendPaths, onNotify, t, pumpQueue]);
 
   // Queue bulk controls
   const pauseTask = (id: string) => {
@@ -1502,7 +1872,9 @@ export function DualPaneFileTransfer({
           side="left"
           endpoints={endpoints}
           selectedId={leftId}
+          otherId={rightId}
           onSelectId={setLeftId}
+          onSwapPanes={swapPanes}
           adapter={leftState.adapter}
           cwd={leftState.cwd}
           sep={leftState.sep}
@@ -1526,6 +1898,7 @@ export function DualPaneFileTransfer({
           onSendSelected={() => enqueueFromPane("left")}
           onDropFromOtherPane={() => enqueueFromPane("right")}
           onUploadLocalFiles={(files) => enqueueBrowserFiles("left", files)}
+          onQuickSendFiles={(files, pid) => void onQuickSendBrowserFiles?.(files, pid)}
           onOpenTerminal={
             leftEp?.device
               ? () => setTerminalTarget({ target: targetFromDevice(leftEp.device!), cwd: leftState.cwd })
@@ -1539,7 +1912,9 @@ export function DualPaneFileTransfer({
           side="right"
           endpoints={endpoints}
           selectedId={rightId}
+          otherId={leftId}
           onSelectId={setRightId}
+          onSwapPanes={swapPanes}
           adapter={rightState.adapter}
           cwd={rightState.cwd}
           sep={rightState.sep}
@@ -1563,6 +1938,7 @@ export function DualPaneFileTransfer({
           onSendSelected={() => enqueueFromPane("right")}
           onDropFromOtherPane={() => enqueueFromPane("left")}
           onUploadLocalFiles={(files) => enqueueBrowserFiles("right", files)}
+          onQuickSendFiles={(files, pid) => void onQuickSendBrowserFiles?.(files, pid)}
           onOpenTerminal={
             rightEp?.device
               ? () => setTerminalTarget({ target: targetFromDevice(rightEp.device!), cwd: rightState.cwd })

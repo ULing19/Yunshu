@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.2"
+        default: "0.12.3"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.2' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.3' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,28 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.3 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 免控制码房间双向文件互传、拖拽快传增强、指纹识别仪稳定性/Code 43 与 USB 热插拔修复（Windows / macOS / Linux / Android / iOS）
+
+          - **免控制码双向文件浏览与传输（双端打开云枢即可互传）**：
+            - 在 ScanDrop 加密房间内新增 `\0YUNSHU_FS_V1\0` 端到端加密文件访问协议（单包与分块自动重组，无需中继服务端改动，不依赖控制码在线）；PC / Android / iOS 只要在同一房间打开云枢，即可直接双向浏览目录、上传/下载与自动记录传输历史。
+            - 桌面与 Android 端升级「同机/房间」智能路由：优先复用已有控制通道，未建立远控会话时自动走加密房间通道互访，并在接收端按目标路径合并 10 分钟内的重复记录避免刷屏。
+          - **保留并增强拖拽快传 + 自定义分组设备选择器**：
+            - 桌面/iOS 顶部升级为紧凑交互式快捷拖放发送条（在线房间设备胶囊、选文件、发剪贴板、发文字），完整保留 Tauri 原生拖放至快捷条/双栏/目录递归上传；Android 同步提供顶部快捷发送栏（文件/图片/剪贴板）。
+            - 全端用自定义分组设备选择器（系统图标徽章、在线绿点、通道胶囊、本机/在线/离线分组与当前选中标记）替换原生下拉框，并新增一键交换左右栏按钮；在线但暂未开启文件系统权限的设备展示引导卡片而非误报离线。
+          - **Synaptics `06CB:00F0` 指纹识别仪稳定性与 Code 43 修复**：
+            - 针对 Android xHCI 二次打开同一物理设备且未物理拔出时执行 `setInterface` 重置 DATA0/DATA1 同步位并排空非存储 Bulk IN 残留包，解决 `Event 1103/1109 (0x80070002)`。
+            - 非大容量存储设备的 Bulk IN 端点（`≤16KB`）改为异步零拷贝 `UsbRequest`（`ByteBuffer.allocateDirect` + `requestWait` 回收），消除 250ms 阻塞超时导致的 `usb_kill_urb` 抖动与响应吞包；为 `OtgUsbIpServer` 开启 TCP KeepAlive。
+            - 在本地直接应答 `SET_FEATURE / CLEAR_FEATURE (DEVICE_REMOTE_WAKEUP)`，防止 Windows `Biometric_Install_DFx` 选择性挂起触发设备管理器 `Code 43`。
+          - **USB / OTG 真热插拔与自动重挂**：
+            - 修复 `OtgUsbBridge` 拔出时先删除 `ruleDetachCallbacks[rid]` 导致回调永不触发、PC 端无法自动卸载旧设备的 Bug；补齐主机端 `hostDetachCallbacks` 与重插后 350ms 自动重挂（`ensureHotplugReceiver` + `attachedEvents`），用户手动切回本地或删除规则时立即取消自动重挂。
+            - 桌面端 `detach_usb_device` 兼容中文 `usbip.exe`「设备没有连接 / 未连接」文案并仅在明确权限报错时提权重试，避免无意义弹窗。
+          - **403 处理加固**：
+            - ScanDrop WebSocket 遇到 HTTP `403` 时强制标记重连并刷新 `ws_ticket`；更新检查遇到 GitHub API `403 / 429` 限流时提示友好说明，不影响远控与文件传输。
           CHANGES
           fi
           if [ "$v" = 0.12.2 ]; then

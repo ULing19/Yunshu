@@ -272,9 +272,35 @@ fn push_record_inner(
     };
     {
         let mut store = records_store().lock().unwrap();
-        store.push_front(rec);
-        while store.len() > MAX_RECORDS {
-            store.pop_back();
+        let merged = !outgoing
+            && rec.dst_path.as_deref().is_some_and(|d| !d.is_empty())
+            && store
+                .iter_mut()
+                .take(8)
+                .find(|existing| {
+                    !existing.outgoing
+                        && existing.dst_path == rec.dst_path
+                        && now_ms.saturating_sub(existing.timestamp_ms) <= 10 * 60 * 1000
+                })
+                .map(|existing| {
+                    let final_size = match (existing.size_bytes, size_bytes) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => b.or(a),
+                    };
+                    existing.size_bytes = final_size;
+                    existing.preview = rec.preview.clone();
+                    existing.timestamp_ms = now_ms;
+                    if existing.peer_name.is_none() {
+                        existing.peer_name = rec.peer_name.clone();
+                    }
+                    true
+                })
+                .unwrap_or(false);
+        if !merged {
+            store.push_front(rec);
+            while store.len() > MAX_RECORDS {
+                store.pop_back();
+            }
         }
         save_records_to_disk(&records_file_path(), &store);
     }

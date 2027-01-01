@@ -479,6 +479,57 @@ class RemoteSession(
                     maybePushLocalClipboard()
                 }
             }
+            OtgUsbBridge.ensureHotplugReceiver(app)
+            scope.launch {
+                OtgUsbBridge.attachedEvents.collect { dev ->
+                    if (closed || _phase.value != Phase.Live) return@collect
+                    val spec = OtgUsbBridge.autoShareSpecFor(dev) ?: return@collect
+                    delay(350L)
+                    if (closed || _phase.value != Phase.Live) return@collect
+                    val hk = OtgUsbBridge.hardwareKey(dev)
+                    val item = OtgUsbBridge.listOtgDevices(app).firstOrNull {
+                        it.deviceName == dev.deviceName || OtgUsbBridge.hardwareKey(it.raw) == hk
+                    } ?: return@collect
+                    if (OtgUsbBridge.isDeviceShared(item.busid)) return@collect
+                    OtgUsbBridge.requestPermission(app, item.raw) { granted ->
+                        if (!granted || closed || _phase.value != Phase.Live) return@requestPermission
+                        scope.launch {
+                            val bridge = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    if (spec.mode == "serial") {
+                                        OtgUsbBridge.startSerialBridge(app, item, spec.baud)
+                                    } else {
+                                        OtgUsbBridge.startUsbIpServer(app, item)
+                                    }
+                                }.getOrNull()
+                            } ?: return@launch
+                            if (closed || _phase.value != Phase.Live) {
+                                bridge.stop()
+                                return@launch
+                            }
+                            val ruleId = nextTunnelRuleId()
+                            OtgUsbBridge.registerBridge(ruleId, bridge) {
+                                removeTunnel(ruleId)
+                            }
+                            val ok = addReverseTunnel(
+                                ruleId = ruleId,
+                                remotePort = 0,
+                                localHost = "127.0.0.1",
+                                localPort = bridge.localPort,
+                                kind = spec.mode,
+                                label = "OTG · ${item.title}",
+                                busid = if (spec.mode == "usbip") bridge.busid else null,
+                            )
+                            if (ok) {
+                                OtgUsbBridge.rememberAutoShare(item.raw, spec.mode, spec.baud, ruleId)
+                                Log.i(TAG, "OTG hot-replug auto-reattached ${item.title} (${item.busid}) rule=$ruleId")
+                            } else {
+                                OtgUsbBridge.stopBridge(ruleId)
+                            }
+                        }
+                    }
+                }
+            }
         }
         scope.launch {
             client.server.collect { signal() }
@@ -2095,6 +2146,7 @@ class RemoteSession(
     fun close() {
         if (closed) return
         closed = true
+        OtgUsbBridge.clearAutoShares()
         OtgUsbBridge.stopAll()
         tunnelRules.value = emptyList()
         clipListener?.let { app.clipboard.removeObserver(it) }

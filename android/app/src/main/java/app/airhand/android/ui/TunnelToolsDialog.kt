@@ -309,6 +309,7 @@ fun TunnelToolsDialog(
                         busid = if (mode == "usbip") bridge.busid else null,
                     )
                     if (ok) {
+                        OtgUsbBridge.rememberAutoShare(item.raw, mode, baud, ruleId)
                         statusBanner = true to ctx.getString(R.string.tunnel_shared_to_pc, item.title)
                         otgDevices = OtgUsbBridge.listOtgDevices(ctx)
                     } else {
@@ -583,6 +584,8 @@ fun TunnelToolsDialog(
                                                 selectedIndex = if (sharedToRemote) 1 else 0,
                                                 onSelect = { idx ->
                                                     if (idx == 0 && activeRule != null) {
+                                                        OtgUsbBridge.forgetAutoShare(dev.raw)
+                                                        OtgUsbBridge.forgetAutoShareByRule(activeRule.ruleId)
                                                         session.removeTunnel(activeRule.ruleId)
                                                         OtgUsbBridge.stopBridge(activeRule.ruleId)
                                                         statusBanner = true to ctx.getString(R.string.tunnel_otg_returned_local, dev.title)
@@ -942,6 +945,7 @@ fun TunnelToolsDialog(
                                         )
                                         IconButton(
                                             onClick = {
+                                                OtgUsbBridge.forgetAutoShareByRule(r.ruleId)
                                                 session.removeTunnel(r.ruleId)
                                                 OtgUsbBridge.stopBridge(r.ruleId)
                                             },

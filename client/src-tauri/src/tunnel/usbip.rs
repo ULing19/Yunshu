@@ -833,10 +833,24 @@ pub fn detach_usb_device(port_num: &str) {
         }
         if !ok {
             let lower = detail.to_ascii_lowercase();
-            if lower.contains("not in use") || lower.contains("invalid") || lower.contains("no device") {
+            if lower.contains("not in use")
+                || lower.contains("invalid")
+                || lower.contains("no device")
+                || lower.contains("not connected")
+                || lower.contains("no such")
+                || detail.contains("设备没有连接")
+                || detail.contains("未连接")
+            {
                 return;
             }
-            if run_elevated_windows(&bin, &["detach", "-p", port_num]) {
+            let needs_elev = lower.contains("access")
+                || lower.contains("denied")
+                || lower.contains("privilege")
+                || lower.contains("admin")
+                || detail.contains("拒绝访问")
+                || detail.contains("权限")
+                || detail.contains("管理员");
+            if needs_elev && run_elevated_windows(&bin, &["detach", "-p", port_num]) {
                 info!(port_num, "detached remote USB/IP port on Windows via elevation");
                 return;
             }

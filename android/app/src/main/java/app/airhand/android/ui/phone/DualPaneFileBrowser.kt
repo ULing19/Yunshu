@@ -31,16 +31,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -84,7 +92,9 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.DevicePreviewManager
+import app.airhand.android.core.LocalFileSystem
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.ScanDropClient
 import app.airhand.android.core.TransferHistory
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.FS_CHUNK
@@ -117,155 +127,55 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val LOCAL_ID = "__local__"
+private const val ROOM_FS_CHUNK = 32 * 1024
+
+private enum class EndpointTransport { LOCAL, LIVE, ROOM_P2P, ROOM_WS, HOST, OFFLINE }
 
 private data class PaneEndpoint(
     val id: String,
     val label: String,
-    val osTag: String,
+    val sub: String,
+    val osKind: OsKind,
+    val transport: EndpointTransport,
     val online: Boolean,
+    val browsable: Boolean,
     val device: SavedDevice? = null,
+    val roomPeer: ScanDropClient.RoomPeer? = null,
 )
 
 private interface FsBridge {
     val id: String
     val label: String
     val sep: String
+    val chunkSize: Int
     suspend fun call(req: JSONObject): JSONObject
     fun close()
 }
 
 private class LocalFsBridge(
+    private val context: android.content.Context,
     override val label: String,
 ) : FsBridge {
     override val id = LOCAL_ID
     override val sep = "/"
+    override val chunkSize = FS_CHUNK
 
     override suspend fun call(req: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        when (req.optString("op")) {
-            "roots" -> {
-                val primary = Environment.getExternalStorageDirectory()
-                val arr = JSONArray()
-                arr.put(JSONObject().put("label", "内部存储").put("path", primary.absolutePath).put("kind", "drive"))
-                listOf(
-                    "Download" to "Download",
-                    "DCIM" to "DCIM",
-                    "Pictures" to "Pictures",
-                    "Documents" to "Documents",
-                    "Movies" to "Movies",
-                    "Music" to "Music",
-                ).forEach { (lbl, rel) ->
-                    val dir = File(primary, rel)
-                    if (dir.isDirectory) {
-                        arr.put(JSONObject().put("label", lbl).put("path", dir.absolutePath).put("kind", "shortcut"))
-                    }
-                }
-                JSONObject().put("kind", "roots").put("roots", arr).put("home", primary.absolutePath).put("sep", "/")
-            }
-            "list" -> {
-                val raw = req.optString("path").trim()
-                if (raw.isEmpty()) {
-                    val roots = call(JSONObject().put("op", "roots")).optJSONArray("roots") ?: JSONArray()
-                    val entries = JSONArray()
-                    for (i in 0 until roots.length()) {
-                        val r = roots.getJSONObject(i)
-                        entries.put(
-                            JSONObject()
-                                .put("name", r.optString("label"))
-                                .put("path", r.optString("path"))
-                                .put("isDir", true)
-                                .put("size", 0L)
-                                .put("mtime", JSONObject.NULL),
-                        )
-                    }
-                    JSONObject().put("kind", "listing").put("path", "").put("parent", JSONObject.NULL).put("entries", entries)
-                } else {
-                    val target = File(raw)
-                    val children = target.listFiles()
-                    if (children == null) {
-                        JSONObject().put("kind", "err").put(
-                            "message",
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-                                "PERMISSION_REQUIRED"
-                            } else {
-                                "Cannot read $raw"
-                            },
-                        )
-                    } else {
-                        val sorted = children.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
-                        val arr = JSONArray()
-                        for (f in sorted.take(2000)) {
-                            arr.put(
-                                JSONObject()
-                                    .put("name", f.name)
-                                    .put("path", f.absolutePath)
-                                    .put("isDir", f.isDirectory)
-                                    .put("size", if (f.isDirectory) 0L else f.length())
-                                    .put("mtime", f.lastModified()),
-                            )
-                        }
-                        val primary = Environment.getExternalStorageDirectory().absolutePath
-                        val parent = if (target.absolutePath == primary) "" else (target.parent ?: "")
-                        JSONObject().put("kind", "listing").put("path", raw).put("parent", parent).put("entries", arr)
-                    }
-                }
-            }
-            "read" -> {
-                val p = File(req.optString("path"))
-                val off = req.optLong("offset", 0L).coerceAtLeast(0L)
-                val want = req.optInt("len", FS_CHUNK).coerceIn(1, FS_CHUNK)
-                if (!p.isFile) return@withContext JSONObject().put("kind", "err").put("message", "not found")
-                val total = p.length()
-                if (off >= total) {
-                    return@withContext JSONObject().put("kind", "data").put("data", "").put("offset", off).put("total", total).put("eof", true)
-                }
-                val toRead = minOf(want.toLong(), total - off).toInt()
-                val buf = ByteArray(toRead)
-                val read = RandomAccessFile(p, "r").use { raf ->
-                    raf.seek(off)
-                    raf.read(buf)
-                }.coerceAtLeast(0)
-                val slice = if (read == buf.size) buf else buf.copyOf(read)
-                JSONObject()
-                    .put("kind", "data")
-                    .put("data", Base64.encodeToString(slice, Base64.NO_WRAP))
-                    .put("offset", off)
-                    .put("total", total)
-                    .put("eof", off + read >= total || read == 0)
-            }
-            "write" -> {
-                val p = File(req.optString("path"))
-                p.parentFile?.mkdirs()
-                val off = req.optLong("offset", 0L).coerceAtLeast(0L)
-                val truncate = req.optBoolean("truncate", false)
-                val b64 = req.optString("data", "")
-                val bytes = if (b64.isNotEmpty()) Base64.decode(b64, Base64.DEFAULT) else ByteArray(0)
-                RandomAccessFile(p, "rw").use { raf ->
-                    if (truncate && off == 0L) raf.setLength(0L)
-                    if (off > 0L) raf.seek(off)
-                    if (bytes.isNotEmpty()) raf.write(bytes)
-                }
-                JSONObject().put("kind", "ok").put("written", bytes.size.toLong())
-            }
-            "mkdir" -> {
-                val ok = File(req.optString("path")).mkdirs()
-                if (ok || File(req.optString("path")).isDirectory) JSONObject().put("kind", "ok").put("written", 0L)
-                else JSONObject().put("kind", "err").put("message", "mkdir failed")
-            }
-            "delete" -> {
-                val f = File(req.optString("path"))
-                val ok = if (f.isDirectory) f.deleteRecursively() else f.delete()
-                if (ok) JSONObject().put("kind", "ok").put("written", 0L)
-                else JSONObject().put("kind", "err").put("message", "delete failed")
-            }
-            "rename" -> {
-                val ok = File(req.optString("from")).renameTo(File(req.optString("to")))
-                if (ok) JSONObject().put("kind", "ok").put("written", 0L)
-                else JSONObject().put("kind", "err").put("message", "rename failed")
-            }
-            else -> JSONObject().put("kind", "err").put("message", "unsupported")
-        }
+        LocalFileSystem.handle(context, req)
     }
 
+    override fun close() {}
+}
+
+private class ScanDropFsBridge(
+    override val id: String,
+    override val label: String,
+    private val peerId: String,
+    private val client: ScanDropClient,
+    override val sep: String,
+) : FsBridge {
+    override val chunkSize = ROOM_FS_CHUNK
+    override suspend fun call(req: JSONObject): JSONObject = client.fsCall(peerId, req)
     override fun close() {}
 }
 
@@ -275,6 +185,7 @@ private class RemoteFsBridge(
     private val handle: ToolLinkHandle,
     override val sep: String,
 ) : FsBridge {
+    override val chunkSize = FS_CHUNK
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pumpJob: Job = scope.launch {
         handle.session.fsEvents.collect { (reqId, resp) -> handle.onFsResp(reqId, resp) }
@@ -334,10 +245,27 @@ private fun osShortTag(os: String): String = when (OsKind.of(os)) {
     else -> "PC"
 }
 
+private fun transportLabelRes(t: EndpointTransport): Int = when (t) {
+    EndpointTransport.LOCAL -> R.string.dp_badge_local
+    EndpointTransport.LIVE -> R.string.dp_badge_live
+    EndpointTransport.ROOM_P2P -> R.string.dp_badge_p2p
+    EndpointTransport.ROOM_WS -> R.string.dp_badge_room
+    EndpointTransport.HOST -> R.string.dp_badge_host
+    EndpointTransport.OFFLINE -> R.string.dp_badge_offline
+}
+
+private fun osIcon(kind: OsKind) = when (kind) {
+    OsKind.ANDROID, OsKind.IOS -> Icons.Outlined.PhoneAndroid
+    else -> Icons.Outlined.Computer
+}
+
 @Composable
 internal fun DualPaneFileBrowser(
     devices: List<SavedDevice>,
     isWide: Boolean,
+    onQuickSendFiles: () -> Unit = {},
+    onQuickSendImages: () -> Unit = {},
+    onQuickSendClipboard: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val app = AirhandApp.instance
@@ -350,23 +278,70 @@ internal fun DualPaneFileBrowser(
     val liveSession by app.session.collectAsState()
     val livePhase = liveSession?.phase?.collectAsState()?.value
 
-    // Include ALL room devices (Windows, macOS, Linux, Android, iOS) for multi-way transfer!
-    val endpoints = remember(devices, previewEntries, liveSession, livePhase) {
+    // Merge local + ScanDrop room peers (code-free!) + all saved devices (dedup by hostCode or name)
+    val endpoints = remember(devices, dropState.roomPeers, previewEntries, liveSession, livePhase) {
         val localLabel = ctx.getString(R.string.dp_local_storage)
-        val peers = devices.map { d ->
+        val matchedRoomIds = mutableSetOf<String>()
+        val savedEps = devices.map { d ->
+            val title = d.title().ifBlank { Code.format(d.code) }
             val isLive = liveSession != null && livePhase == RemoteSession.Phase.Live &&
                 (liveSession!!.code == d.code || (d.hostKey != null && liveSession!!.hostKey.equals(d.hostKey, ignoreCase = true)))
             val st = previewEntries[app.devicePreviews.keyOf(d)]?.status
-            val online = isLive || st == DevicePreviewManager.Status.ONLINE || st == DevicePreviewManager.Status.LOCKED
+            val hostOnline = isLive || st == DevicePreviewManager.Status.ONLINE || st == DevicePreviewManager.Status.LOCKED
+            val rp = dropState.roomPeers.firstOrNull {
+                (!it.hostCode.isNullOrBlank() && it.hostCode == d.code) ||
+                    it.name.trim().equals(title.trim(), ignoreCase = true)
+            }
+            if (rp != null) matchedRoomIds.add(rp.id)
+            val transport = when {
+                isLive -> EndpointTransport.LIVE
+                rp?.p2p == true -> EndpointTransport.ROOM_P2P
+                rp != null -> EndpointTransport.ROOM_WS
+                hostOnline -> EndpointTransport.HOST
+                else -> EndpointTransport.OFFLINE
+            }
+            val osKind = OsKind.of(d.hostOs.ifBlank { rp?.os.orEmpty() })
             PaneEndpoint(
                 id = d.code,
-                label = d.title().ifBlank { Code.format(d.code) },
-                osTag = osShortTag(d.hostOs),
-                online = online,
+                label = title,
+                sub = d.hostOs.ifBlank { osShortTag(rp?.os.orEmpty()) },
+                osKind = osKind,
+                transport = transport,
+                online = hostOnline || rp != null,
+                browsable = hostOnline || rp?.fsCap == true || rp == null,
                 device = d,
+                roomPeer = rp,
             )
-        }.sortedByDescending { it.online }
-        listOf(PaneEndpoint(LOCAL_ID, localLabel, "OTG", true)) + peers
+        }
+        val extraRoomEps = dropState.roomPeers
+            .filter { it.id !in matchedRoomIds }
+            .map { rp ->
+                val osKind = OsKind.of(rp.os.orEmpty())
+                PaneEndpoint(
+                    id = "room:${rp.id}",
+                    label = rp.name,
+                    sub = osShortTag(rp.os.orEmpty()),
+                    osKind = osKind,
+                    transport = if (rp.p2p) EndpointTransport.ROOM_P2P else EndpointTransport.ROOM_WS,
+                    online = true,
+                    browsable = rp.fsCap,
+                    roomPeer = rp,
+                )
+            }
+        val sortedPeers = (savedEps + extraRoomEps).sortedWith(
+            compareBy<PaneEndpoint> { it.transport.ordinal }.thenBy { it.label.lowercase() },
+        )
+        listOf(
+            PaneEndpoint(
+                id = LOCAL_ID,
+                label = localLabel,
+                sub = "Android",
+                osKind = OsKind.ANDROID,
+                transport = EndpointTransport.LOCAL,
+                online = true,
+                browsable = true,
+            ),
+        ) + sortedPeers
     }
 
     var leftId by remember { mutableStateOf(LOCAL_ID) }
@@ -374,14 +349,15 @@ internal fun DualPaneFileBrowser(
     var activeMobileSide by remember { mutableStateOf(0) }
 
     LaunchedEffect(endpoints) {
-        if (rightId.isBlank() || endpoints.none { it.id == rightId }) {
+        val current = endpoints.firstOrNull { it.id == rightId }
+        if (current == null) {
             rightId = endpoints.firstOrNull { it.id != LOCAL_ID && it.online }?.id
                 ?: endpoints.firstOrNull { it.id != LOCAL_ID }?.id.orEmpty()
         }
     }
 
     val bridges = remember { ConcurrentHashMap<String, FsBridge>() }
-    val localBridge = remember { LocalFsBridge(ctx.getString(R.string.dp_local_storage)) }
+    val localBridge = remember { LocalFsBridge(ctx.applicationContext, ctx.getString(R.string.dp_local_storage)) }
     val leftState = remember { PaneState() }
     val rightState = remember { PaneState() }
 
@@ -396,13 +372,39 @@ internal fun DualPaneFileBrowser(
         if (id == LOCAL_ID) return localBridge
         bridges[id]?.let { return it }
         val ep = endpoints.firstOrNull { it.id == id } ?: error("device not found")
-        val dev = ep.device ?: error("device not found")
-        val handle = acquireToolLink(app, dev).getOrThrow()
-        val rootsResp = handle.fsCall(JSONObject().put("op", "roots"))
-        val sep = rootsResp.optString("sep", "/")
-        val b = RemoteFsBridge(id, ep.label, handle, sep)
-        bridges[id] = b
-        return b
+        // Smart priority: active remote control -> code-free ScanDrop room FS -> host control code (with room fallback)
+        if (ep.transport == EndpointTransport.LIVE && ep.device != null) {
+            val handle = acquireToolLink(app, ep.device).getOrThrow()
+            val rootsResp = handle.fsCall(JSONObject().put("op", "roots"))
+            val b = RemoteFsBridge(id, ep.label, handle, rootsResp.optString("sep", "/"))
+            bridges[id] = b
+            return b
+        }
+        val rp = ep.roomPeer
+        if (rp != null && rp.fsCap) {
+            val rootsResp = app.scandrop.fsCall(rp.id, JSONObject().put("op", "roots"))
+            if (rootsResp.optString("kind") != "err") {
+                val b = ScanDropFsBridge(id, ep.label, rp.id, app.scandrop, rootsResp.optString("sep", "/"))
+                bridges[id] = b
+                return b
+            }
+        }
+        val dev = ep.device ?: error(ctx.getString(R.string.dp_room_no_fs))
+        val res = acquireToolLink(app, dev)
+        if (res.isSuccess) {
+            val handle = res.getOrThrow()
+            val rootsResp = handle.fsCall(JSONObject().put("op", "roots"))
+            val b = RemoteFsBridge(id, ep.label, handle, rootsResp.optString("sep", "/"))
+            bridges[id] = b
+            return b
+        }
+        if (rp != null && rp.fsCap) {
+            val rootsResp = app.scandrop.fsCall(rp.id, JSONObject().put("op", "roots"))
+            val b = ScanDropFsBridge(id, ep.label, rp.id, app.scandrop, rootsResp.optString("sep", "/"))
+            bridges[id] = b
+            return b
+        }
+        throw res.exceptionOrNull() ?: error(ctx.getString(R.string.dp_room_no_fs))
     }
 
     suspend fun loadDir(state: PaneState, bridge: FsBridge, path: String) {
@@ -450,6 +452,16 @@ internal fun DualPaneFileBrowser(
             state.error = null
             return
         }
+        val ep = endpoints.firstOrNull { it.id == id }
+        if (ep?.roomPeer != null && !ep.browsable) {
+            state.bridge = null
+            state.entries = emptyList()
+            state.roots = emptyList()
+            state.cwd = ""
+            state.error = null
+            state.loading = false
+            return
+        }
         if (reconnect && id != LOCAL_ID) {
             bridges.remove(id)?.close()
         }
@@ -477,6 +489,22 @@ internal fun DualPaneFileBrowser(
 
     LaunchedEffect(leftId) { initPane(leftState, leftId) }
     LaunchedEffect(rightId) { initPane(rightState, rightId) }
+
+    // Auto-bind or auto-reconnect right pane when a room peer comes online
+    val roomSig = dropState.roomPeers.joinToString("|") { "${it.id}:${if (it.fsCap) 1 else 0}:${if (it.p2p) 1 else 0}" }
+    LaunchedEffect(roomSig, dropState.wsConnected) {
+        if (!dropState.wsConnected || dropState.roomPeers.isEmpty()) return@LaunchedEffect
+        val cur = endpoints.firstOrNull { it.id == rightId }
+        if (cur == null || (!cur.online && rightState.bridge == null) || (rightState.error != null && cur.roomPeer?.fsCap == true)) {
+            val target = (if (cur?.roomPeer?.fsCap == true) cur else null)
+                ?: endpoints.firstOrNull { it.id != LOCAL_ID && it.id != leftId && it.roomPeer?.fsCap == true }
+                ?: endpoints.firstOrNull { it.id != LOCAL_ID && it.id != leftId && it.online }
+            if (target != null) {
+                if (target.id == rightId) initPane(rightState, target.id, reconnect = true)
+                else rightId = target.id
+            }
+        }
+    }
 
     // ── Transfer Queue Engine ──
     val tasks = remember { mutableStateListOf<DualTransferTask>() }
@@ -556,12 +584,13 @@ internal fun DualPaneFileBrowser(
                                     stopped = true
                                     break
                                 }
+                                val chunkLen = minOf(src.chunkSize, dst.chunkSize)
                                 val rd = src.call(
                                     JSONObject()
                                         .put("op", "read")
                                         .put("path", next.srcPath)
                                         .put("offset", off)
-                                        .put("len", FS_CHUNK),
+                                        .put("len", chunkLen),
                                 )
                                 if (rd.optString("kind") == "err") error(rd.optString("message"))
                                 total = rd.optLong("total", total)
@@ -660,6 +689,102 @@ internal fun DualPaneFileBrowser(
     }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Compact Room Quick-Transfer Bar (no control code required!)
+        val roomReady = dropState.connected
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = cardBorder(alpha = 0.44f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (roomReady) Brand.good else MaterialTheme.colorScheme.outline),
+                    )
+                    Text(
+                        stringResource(R.string.dp_quick_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    dropState.peerName?.let { pName ->
+                        Surface(
+                            shape = CircleShape,
+                            color = Brand.good.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                pName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Brand.good,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                Text(
+                    stringResource(R.string.dp_quick_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onQuickSendFiles,
+                        enabled = roomReady,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).height(34.dp),
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.dp_quick_send_file), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = onQuickSendImages,
+                        enabled = roomReady,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).height(34.dp),
+                    ) {
+                        Icon(Icons.Outlined.Image, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.dp_quick_send_image), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onQuickSendClipboard,
+                        enabled = roomReady,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).height(34.dp),
+                    ) {
+                        Icon(Icons.Outlined.ContentPaste, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.dp_quick_send_clip), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+            }
+        }
+
         // Android 11+ All Files Access banner
         if (needsAllFilesPerm) {
             Surface(
@@ -697,10 +822,11 @@ internal fun DualPaneFileBrowser(
         }
 
         if (isWide) {
-            // Tablet / Landscape: True Side-by-Side Dual Panes
+            // Tablet / Landscape: True Side-by-Side Dual Panes with Swap button
             Row(
                 Modifier.fillMaxWidth().height(360.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilePaneCard(
                     side = 0,
@@ -720,6 +846,16 @@ internal fun DualPaneFileBrowser(
                     canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
                     modifier = Modifier.weight(1f).height(360.dp),
                 )
+                IconButton(
+                    onClick = {
+                        val tmp = leftId
+                        leftId = rightId
+                        rightId = tmp
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(Icons.Outlined.SwapHoriz, stringResource(R.string.dp_swap_panes), Modifier.size(18.dp))
+                }
                 FilePaneCard(
                     side = 1,
                     endpoints = endpoints,
@@ -1095,7 +1231,7 @@ private fun FilePaneCard(
                 Box(Modifier.weight(1f)) {
                     Surface(
                         onClick = { menuOpen = true },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
@@ -1106,35 +1242,133 @@ private fun FilePaneCard(
                         ) {
                             Box(
                                 Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (currentEp?.online == true) Brand.good else MaterialTheme.colorScheme.outline),
-                            )
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(
+                                        if (currentEp?.online == true) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    osIcon(currentEp?.osKind ?: OsKind.UNKNOWN),
+                                    null,
+                                    tint = if (currentEp?.online == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
                             Text(
-                                currentEp?.let { "[${it.osTag}] ${it.label}" } ?: stringResource(R.string.dp_select_device),
+                                currentEp?.label ?: stringResource(R.string.dp_select_device),
                                 style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            currentEp?.let { ep ->
+                                val badgeColor = when (ep.transport) {
+                                    EndpointTransport.ROOM_P2P -> Color(0xFF0891B2)
+                                    EndpointTransport.LIVE, EndpointTransport.ROOM_WS, EndpointTransport.HOST -> Brand.good
+                                    EndpointTransport.LOCAL -> MaterialTheme.colorScheme.primary
+                                    EndpointTransport.OFFLINE -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = badgeColor.copy(alpha = 0.14f),
+                                ) {
+                                    Text(
+                                        stringResource(transportLabelRes(ep.transport)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeColor,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        endpoints.forEach { ep ->
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Box(
-                                            Modifier.size(7.dp).clip(CircleShape)
-                                                .background(if (ep.online) Brand.good else MaterialTheme.colorScheme.outline),
-                                        )
-                                        Text("[${ep.osTag}] ${ep.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    onSelectId(ep.id)
-                                },
+                        val onlineEps = endpoints.filter { it.online }
+                        val offlineEps = endpoints.filter { !it.online }
+                        if (onlineEps.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.dp_group_online),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             )
+                            onlineEps.forEach { ep ->
+                                val badgeColor = when (ep.transport) {
+                                    EndpointTransport.ROOM_P2P -> Color(0xFF0891B2)
+                                    EndpointTransport.LOCAL -> MaterialTheme.colorScheme.primary
+                                    else -> Brand.good
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Box(
+                                            Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                                                .background(badgeColor.copy(alpha = 0.13f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(osIcon(ep.osKind), null, tint = badgeColor, modifier = Modifier.size(14.dp))
+                                        }
+                                    },
+                                    text = {
+                                        Column {
+                                            Text(ep.label, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${ep.sub} · ${stringResource(transportLabelRes(ep.transport))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = badgeColor,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = if (ep.id == selectedId) {
+                                        { Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        menuOpen = false
+                                        onSelectId(ep.id)
+                                    },
+                                )
+                            }
+                        }
+                        if (offlineEps.isNotEmpty()) {
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                            Text(
+                                stringResource(R.string.dp_group_offline),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                            offlineEps.forEach { ep ->
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Box(
+                                            Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(osIcon(ep.osKind), null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                        }
+                                    },
+                                    text = {
+                                        Column {
+                                            Text(ep.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(ep.sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    trailingIcon = if (ep.id == selectedId) {
+                                        { Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        menuOpen = false
+                                        onSelectId(ep.id)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -1180,6 +1414,15 @@ private fun FilePaneCard(
             // File list
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
+                    currentEp?.roomPeer != null && !currentEp.browsable -> {
+                        Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                stringResource(R.string.dp_room_quick_only),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     state.loading && state.entries.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)

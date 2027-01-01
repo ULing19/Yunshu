@@ -517,6 +517,7 @@ pub fn run() {
             scandrop_set_auto_accept,
             drop_record_transfer,
             local_fs_call,
+            scandrop_fs_call,
             scandrop_ensure_room,
             scandrop_save_settings,
             scandrop_send_text,

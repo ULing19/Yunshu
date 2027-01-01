@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
-import { api } from "../lib/api";
+import { api, type RoomPeerInfo } from "../lib/api";
 import {
   readIosClipboard,
   writeIosClipboard,
@@ -20,6 +20,7 @@ import {
 } from "./DualPaneFileTransfer";
 import {
   IconClipboard,
+  IconDrop,
   IconQr,
   IconRefresh,
 } from "./Icons";
@@ -55,6 +56,7 @@ interface ScanDropSnapshot {
   peerIds: string[];
   peerName?: string | null;
   peerNames: string[];
+  roomPeers?: RoomPeerInfo[];
   remotePeerCount?: number;
   remotePeerName?: string | null;
   p2pConnected: boolean;
@@ -82,6 +84,7 @@ const DEFAULT_EMBEDDED_SNAP: ScanDropSnapshot = {
   peerIds: [],
   peerName: null,
   peerNames: [],
+  roomPeers: [],
   remotePeerCount: 0,
   remotePeerName: null,
   p2pConnected: false,
@@ -337,6 +340,8 @@ export function EmbeddedDropPanel({
   const [load, setLoad] = useState<RoomLoad>("loading");
   const [textDraft, setTextDraft] = useState("");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [dropHover, setDropHover] = useState(false);
+  const quickFileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
 
   const showToast = (msg: string, ms = 2400) => {
@@ -359,6 +364,43 @@ export function EmbeddedDropPanel({
   const hasScanDrop = snap.peerCount > 0;
   const hasRemote = (snap.remotePeerCount ?? 0) > 0;
   const paired = hasScanDrop || hasRemote;
+  const roomPeers = snap.roomPeers ?? [];
+
+  const sendQuickPaths = async (paths: string[], targetPeerId?: string | null) => {
+    const clean = paths.filter((p) => p && p.trim().length > 0);
+    if (clean.length === 0) return;
+    try {
+      if (api.scandrop?.sendFilesTo) {
+        await api.scandrop.sendFilesTo(clean, targetPeerId ?? null);
+      } else {
+        await invoke("scandrop_send_files", { paths: clean });
+      }
+      showToast(t("dp.quickSendOk", { count: clean.length }));
+    } catch (e) {
+      showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
+    }
+  };
+
+  const sendQuickBrowserFiles = async (files: File[], targetPeerId?: string | null) => {
+    if (files.length === 0) return;
+    let sent = 0;
+    for (const file of files) {
+      try {
+        const buf = await file.arrayBuffer();
+        const headers: Record<string, string> = {
+          "x-file-name": encodeURIComponent(file.name || "file"),
+          "x-file-mime": file.type || "application/octet-stream",
+        };
+        if (targetPeerId) headers["x-airhand-peer"] = encodeURIComponent(targetPeerId);
+        await invoke("scandrop_send_blob", new Uint8Array(buf), { headers });
+        sent++;
+      } catch (e) {
+        showToast(t("sd.toastSendFail", { err: String(e) }), 2800);
+        return;
+      }
+    }
+    if (sent > 0) showToast(t("dp.quickSendOk", { count: sent }));
+  };
 
   const sendText = async () => {
     const trimmed = textDraft.trim();
@@ -434,21 +476,73 @@ export function EmbeddedDropPanel({
     <div className="dp-studio-wrap dp2-page-wrap">
       {busyMsg && <div className="sd-toast dp-floating-toast">{busyMsg}</div>}
 
-      {/* Compact top bar: ScanDrop room status + quick text/clipboard send */}
+      {/* Compact Quick-Drop Bar: drag files/images directly (no control code required) + text/clipboard */}
       <div className="dp2-quickbar">
-        <div className="dp2-quick-status">
-          <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
-          <span className="small ellipsis">
-            {hasRemote && !hasScanDrop
-              ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
-              : paired
-                ? t("sd.pairOnline", { count: snap.peerCount || (snap.remotePeerCount ?? 0) })
-                : t("sd.noPeer")}
+        <div
+          className={`dp2-dropstrip ${dropHover ? "drag-over" : ""} ${paired ? "ready" : ""}`}
+          data-quick-drop="1"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDropHover(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDropHover(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDropHover(false);
+            if (e.dataTransfer.getData("application/x-yunshu-pane")) return;
+            const files = Array.from(e.dataTransfer.files || []);
+            if (files.length > 0) void sendQuickBrowserFiles(files);
+          }}
+        >
+          <span className="dp2-dropstrip-icon" aria-hidden="true">
+            <IconDrop size={15} />
           </span>
-          {snap.p2pConnected && (
-            <span className="dp-meta-pill ok">{snap.p2pRoute || "P2P"}</span>
-          )}
+          <div className="dp2-dropstrip-copy">
+            <div className="dp2-dropstrip-title">
+              <strong>{dropHover ? t("dp.dropStripActive") : t("dp.dropStripTitle")}</strong>
+              <span className={`sd-dot ${paired ? "live" : snap.wsConnected ? "connecting" : "idle"}`} />
+              {roomPeers.slice(0, 2).map((p) => (
+                <span key={p.id} className={`dp2-peer-chip ${p.p2p ? "p2p" : "room"}`} title={p.name}>
+                  <span className="ellipsis">{p.name}</span>
+                  <em>{p.p2p ? (p.route || "P2P") : t("dp.badgeRoom")}</em>
+                </span>
+              ))}
+              {roomPeers.length > 2 && (
+                <span className="dp2-peer-chip more">+{roomPeers.length - 2}</span>
+              )}
+              {!paired && hasRemote === false && (
+                <span className="muted small ellipsis">{t("dp.dropStripNoPeer")}</span>
+              )}
+            </div>
+            <div className="dp2-dropstrip-sub muted ellipsis">
+              {hasRemote && !hasScanDrop
+                ? t("sd.remoteBanner", { name: snap.remotePeerName || t("common.thisComputer") })
+                : t("dp.dropStripSub")}
+            </div>
+          </div>
+          <input
+            ref={quickFileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              e.target.value = "";
+              if (files.length > 0) void sendQuickBrowserFiles(files);
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={!paired}
+            onClick={() => quickFileInputRef.current?.click()}
+          >
+            {t("dp.pickFiles")}
+          </button>
         </div>
+
         <div className="dp2-quick-send">
           <input
             className="sp-input dp2-quick-input"
@@ -493,6 +587,10 @@ export function EmbeddedDropPanel({
 
       {/* Primary UU-style Dual-Pane Bidirectional File Transfer & Unified Queue */}
       <DualPaneFileTransfer
+        roomPeers={roomPeers}
+        wsConnected={snap.wsConnected}
+        onQuickSendPaths={sendQuickPaths}
+        onQuickSendBrowserFiles={sendQuickBrowserFiles}
         incomingOffers={snap.incomingTransfers ?? []}
         activeBridgeTransfers={snap.activeTransfers ?? []}
         records={snap.records}

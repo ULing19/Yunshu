@@ -939,6 +939,16 @@ export interface ScanDropSettings {
   dropAutoAccept?: boolean;
 }
 
+export interface RoomPeerInfo {
+  id: string;
+  name: string;
+  os?: string | null;
+  p2p: boolean;
+  route?: string | null;
+  fsCap: boolean;
+  hostCode?: string | null;
+}
+
 export interface ScanDropControlApi {
   getFloatEnabled(): Promise<boolean>;
   setFloatEnabled(enabled: boolean): Promise<void>;
@@ -953,6 +963,8 @@ export interface ScanDropControlApi {
     dstPath: string;
     peerName?: string | null;
   }): Promise<void>;
+  fsCall?(peerId: string, req: FsReq): Promise<FsResp>;
+  sendFilesTo?(paths: string[], peerId?: string | null): Promise<void>;
   openWindow(): Promise<void>;
   saveUrl(url: string): Promise<void>;
   joinRoom?(roomId: string, keyB64: string, accountRoom?: boolean): Promise<void>;

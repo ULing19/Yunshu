@@ -1335,5 +1335,22 @@
     <string name="dp_empty_dir">此目录为空</string>
     <string name="dp_empty_queue">暂无传输任务或历史记录</string>
     <string name="dp_root_dir">根目录</string>
+    <string name="dp_quick_title">房间免控制码快传</string>
+    <string name="dp_quick_sub">双端打开云枢即可直接收发文件</string>
+    <string name="dp_quick_send_file">发文件</string>
+    <string name="dp_quick_send_image">发图片</string>
+    <string name="dp_quick_send_clip">发剪贴板</string>
+    <string name="dp_badge_local">本机</string>
+    <string name="dp_badge_live">远控中</string>
+    <string name="dp_badge_p2p">P2P直连</string>
+    <string name="dp_badge_room">房间在线</string>
+    <string name="dp_badge_host">主机在线</string>
+    <string name="dp_badge_offline">离线</string>
+    <string name="dp_group_online">在线可互传</string>
+    <string name="dp_group_offline">离线设备</string>
+    <string name="dp_swap_panes">交换左右栏</string>
+    <string name="dp_room_no_fs">当前未连接可浏览通道，请确认对端已打开云枢</string>
+    <string name="dp_room_quick_only">已在快传房间在线，可直接使用上方按钮发文件</string>
+    <string name="dp_clip_empty">剪贴板为空</string>
 </resources>
 

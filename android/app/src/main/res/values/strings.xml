@@ -1341,5 +1341,22 @@
     <string name="dp_empty_dir">This folder is empty</string>
     <string name="dp_empty_queue">No active transfers or history yet</string>
     <string name="dp_root_dir">Root</string>
+    <string name="dp_quick_title">Room Quick Transfer</string>
+    <string name="dp_quick_sub">No control code needed · Keep Yunshu open</string>
+    <string name="dp_quick_send_file">Send File</string>
+    <string name="dp_quick_send_image">Send Image</string>
+    <string name="dp_quick_send_clip">Clipboard</string>
+    <string name="dp_badge_local">Local</string>
+    <string name="dp_badge_live">Controlling</string>
+    <string name="dp_badge_p2p">P2P Direct</string>
+    <string name="dp_badge_room">Room Online</string>
+    <string name="dp_badge_host">Host Online</string>
+    <string name="dp_badge_offline">Offline</string>
+    <string name="dp_group_online">Online &amp; Ready</string>
+    <string name="dp_group_offline">Offline</string>
+    <string name="dp_swap_panes">Swap panes</string>
+    <string name="dp_room_no_fs">No browsable channel available — keep Yunshu open on the peer</string>
+    <string name="dp_room_quick_only">Connected in room · Tap Send File above to transfer directly</string>
+    <string name="dp_clip_empty">Clipboard is empty</string>
 </resources>
 

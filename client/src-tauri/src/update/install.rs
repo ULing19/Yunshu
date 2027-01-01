@@ -123,7 +123,7 @@ fn describe(e: ureq::Error) -> String {
     match e {
         // 不登录的 API 每个 IP 每小时 60 次
         ureq::Error::StatusCode(c @ (403 | 429)) => {
-            format!("GitHub refused the request (HTTP {c}, rate limited?), try again later")
+            format!("GitHub 更新接口暂时限流 (HTTP {c})，不影响远程控制与文件传输，请稍后重试")
         }
         ureq::Error::StatusCode(c) => format!("GitHub answered HTTP {c}"),
         e => e.to_string(),
