@@ -32,6 +32,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -1174,6 +1176,22 @@ object OtgUsbBridge {
                                     }
                                 }
                             }
+                            // 对非大容量存储设备的 Bulk IN 端点执行一次 15ms 快速排空，清除上次会话遗留的孤立应答包（跳过 Interrupt IN）
+                            val isMassStorageReopen = (0 until liveDev.interfaceCount).any {
+                                liveDev.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE
+                            }
+                            if (!isMassStorageReopen) {
+                                for (ep in epMap.values) {
+                                    if (ep.direction == UsbConstants.USB_DIR_IN && ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
+                                        val drainLen = ep.maxPacketSize.coerceIn(64, 512)
+                                        val drainBuf = ByteArray(drainLen)
+                                        val drained = conn.bulkTransfer(ep, drainBuf, 0, drainBuf.size, 15)
+                                        if (drained > 0) {
+                                            Log.i(TAG, "USB/IP reopen drained $drained stale bytes on ep=0x${ep.address.toString(16)} ($busid)")
+                                        }
+                                    }
+                                }
+                            }
                             Log.i(TAG, "USB/IP reopen ready for $busid dev=${liveDev.deviceName}")
                         }
                         output.writeShort(version)
@@ -1299,12 +1317,10 @@ object OtgUsbBridge {
         }
 
         private fun sanitizeConfigDescriptor(bytes: ByteArray): ByteArray {
-            if (bytes.size >= 8 && (bytes[1].toInt() and 0xFF) == 2 && (bytes[7].toInt() and 0x20) != 0) {
-                val copy = bytes.copyOf()
-                // Clear Remote Wakeup bit (bmAttributes bit 5): USB/IP v1.1.1 cannot relay server->client wakeup
-                copy[7] = (copy[7].toInt() and 0xDF).toByte()
-                return copy
-            }
+            // Preserve authentic bmAttributes (including Remote Wakeup bit 5, e.g. 0xA0 on Synaptics FS7605):
+            // stripping bit 5 breaks UMDF DFx/WinUSB power-policy initialization (Code 43).
+            // Lock-screen idle power-down is handled by Windows registry policy + local EP0 ACK of
+            // SET_FEATURE/CLEAR_FEATURE(DEVICE_REMOTE_WAKEUP).
             return bytes
         }
 
@@ -1368,6 +1384,9 @@ object OtgUsbBridge {
             val direction: Int,
             val buf: ByteBuffer,
             val cancelled: AtomicBoolean,
+            val epAddr: Int,
+            val epType: Int,
+            val queuedAtMs: Long,
         )
 
         private fun serveUrbs(
@@ -1451,6 +1470,22 @@ object OtgUsbBridge {
             // Interrupt 端点完成回收线程（仅在设备含有中断端点时按需启动，也可被动态 SET_INTERFACE/SET_CONFIGURATION 懒启动）
             val intReaperStarted = AtomicBoolean(false)
             val intReaperThread = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
+            val zeroInBurst = AtomicInteger(0)
+            val lastZeroInMs = AtomicLong(0L)
+
+            fun cancelAllPendingAsyncUrbs(reason: String) {
+                val entries = pendingIntUrbs.entries.toList()
+                if (entries.isEmpty()) return
+                Log.w(TAG, "USB/IP cancelling ${entries.size} pending async URB(s) on $busid ($reason)")
+                for ((pendingSeq, pair) in entries) {
+                    if (pendingIntUrbs.remove(pendingSeq) != null) {
+                        pair.second.set(true)
+                        activeUrbs.remove(pendingSeq)
+                        runCatching { pair.first.cancel() }
+                    }
+                }
+            }
+
             fun ensureIntReaper() {
                 if (!intReaperStarted.compareAndSet(false, true)) return
                 intReaperThread.set(thread(name = "yunshu-usbip-int-$busid", isDaemon = true) {
@@ -1459,7 +1494,7 @@ object OtgUsbBridge {
                             val req = try {
                                 conn.requestWait()
                             } catch (e: Exception) {
-                                Log.d(TAG, "USB/IP int reaper stopped: ${e.message}")
+                                Log.w(TAG, "USB/IP int reaper stopped: ${e.message}")
                                 break
                             } ?: break
                             val meta = pendingIntData.remove(req)
@@ -1470,17 +1505,65 @@ object OtgUsbBridge {
                             if (!wasActive || meta.cancelled.get() || !running.get()) continue
                             val actual = meta.buf.position().coerceIn(0, meta.buf.capacity())
                             if (meta.direction == 1) {
-                                if (actual == 0 && usbManager.deviceList.values.none { it.deviceName == liveDev.deviceName }) {
-                                    Log.w(TAG, "USB/IP device gone during async IN ($busid ${liveDev.deviceName}); closing")
-                                    runCatching { socket.close() }
-                                    continue
-                                }
-                                val out = ByteArray(actual)
                                 if (actual > 0) {
+                                    zeroInBurst.set(0)
+                                    val out = ByteArray(actual)
                                     meta.buf.rewind()
                                     meta.buf.get(out, 0, actual)
+                                    writeRetSubmit(meta.seqnum, 0, actual, out)
+                                } else {
+                                    val now = SystemClock.elapsedRealtime()
+                                    val elapsed = (now - meta.queuedAtMs).coerceAtLeast(0L)
+                                    val prevZero = lastZeroInMs.getAndSet(now)
+                                    val burst = if (now - prevZero < 500L) zeroInBurst.incrementAndGet() else {
+                                        zeroInBurst.set(1)
+                                        1
+                                    }
+                                    if (usbManager.deviceList.values.none { it.deviceName == liveDev.deviceName }) {
+                                        Log.w(TAG, "USB/IP device gone during async IN ($busid ${liveDev.deviceName} ep=0x${meta.epAddr.toString(16)}); closing")
+                                        runCatching { socket.close() }
+                                        continue
+                                    }
+                                    if (meta.epType == UsbConstants.USB_ENDPOINT_XFER_INT) {
+                                        // Android requestWait() masks urb->status; Interrupt IN never legitimately completes with 0 bytes.
+                                        val probeFailed = burst >= 2 &&
+                                            conn.controlTransfer(0x80, 0x00, 0, 0, ByteArray(2), 2, 150) < 0
+                                        if (probeFailed || burst >= 3) {
+                                            Log.w(
+                                                TAG,
+                                                "USB/IP int IN zero-byte error burst=$burst probeFailed=$probeFailed on $busid ep=0x${meta.epAddr.toString(16)} elapsed=${elapsed}ms; closing",
+                                            )
+                                            runCatching { socket.close() }
+                                            continue
+                                        }
+                                        Log.w(
+                                            TAG,
+                                            "USB/IP int IN zero-byte completion on $busid ep=0x${meta.epAddr.toString(16)} burst=$burst elapsed=${elapsed}ms; returning -EPROTO",
+                                        )
+                                        writeRetSubmit(meta.seqnum, -71, 0, null)
+                                    } else {
+                                        val shouldProbe = burst >= 3 || elapsed < 20L
+                                        val probeFailed = shouldProbe &&
+                                            conn.controlTransfer(0x80, 0x00, 0, 0, ByteArray(2), 2, 150) < 0
+                                        if (probeFailed) {
+                                            Log.w(
+                                                TAG,
+                                                "USB/IP bulk IN zero-byte error burst=$burst probeFailed=true on $busid ep=0x${meta.epAddr.toString(16)} elapsed=${elapsed}ms; closing",
+                                            )
+                                            runCatching { socket.close() }
+                                            continue
+                                        }
+                                        if (burst >= 3) {
+                                            Log.w(
+                                                TAG,
+                                                "USB/IP bulk IN zero-byte error burst=$burst on $busid ep=0x${meta.epAddr.toString(16)} elapsed=${elapsed}ms; returning -EPROTO",
+                                            )
+                                            writeRetSubmit(meta.seqnum, -71, 0, null)
+                                        } else {
+                                            writeRetSubmit(meta.seqnum, 0, 0, ByteArray(0))
+                                        }
+                                    }
                                 }
-                                writeRetSubmit(meta.seqnum, 0, actual, out)
                             } else {
                                 writeRetSubmit(meta.seqnum, 0, actual, null)
                             }
@@ -1516,15 +1599,15 @@ object OtgUsbBridge {
                             val cancelled = AtomicBoolean(false)
                             activeUrbs[seqnum] = cancelled
 
-                            // 中断端点与非存储设备 Bulk IN（≤64KB）统一走 Android UsbRequest 异步提交 + requestWait 回收，
-                            // 彻底消除 1500ms 阻塞轮询反复 usb_kill_urb 与 CMD_UNLINK 吞包问题（修复指纹识别仪大包与取消时 Code 43）；
-                            // U 盘 Mass Storage 继续走 bulkTransfer 以保留 -EPIPE STALL 检测
+                            // 中断端点与非存储设备 Bulk IN（≤16KB，遵守 AOSP MAX_USBFS_BUFFER_SIZE 上限）统一走
+                            // Android UsbRequest 异步提交 + requestWait 回收；
+                            // U 盘 Mass Storage 与 >16KB Bulk IN 走 bulkTransfer 以保留 -EPIPE STALL 检测并避开单 URB 截断
                             if (epNum != 0) {
                                 val addr = epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
                                 val ep = epMap[addr]
                                 val useAsyncUsbReq = ep != null && (
                                     ep.type == UsbConstants.USB_ENDPOINT_XFER_INT ||
-                                        (!isMassStorage && direction == 1 && ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && bufLen in 1..65536)
+                                        (!isMassStorage && direction == 1 && ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && bufLen in 1..16384)
                                     )
                                 if (useAsyncUsbReq) {
                                     ensureIntReaper()
@@ -1541,12 +1624,20 @@ object OtgUsbBridge {
                                     if (!initialized) {
                                         runCatching { req.close() }
                                         if (activeUrbs.remove(seqnum) != null) {
-                                            Log.d(TAG, "USB/IP int init failed ep=0x${addr.toString(16)} seq=$seqnum")
+                                            Log.w(TAG, "USB/IP int init failed ep=0x${addr.toString(16)} seq=$seqnum")
                                             writeRetSubmit(seqnum, -32, 0, null)
                                         }
                                         continue
                                     }
-                                    pendingIntData[req] = IntUrbMeta(seqnum, direction, byteBuf, cancelled)
+                                    pendingIntData[req] = IntUrbMeta(
+                                        seqnum = seqnum,
+                                        direction = direction,
+                                        buf = byteBuf,
+                                        cancelled = cancelled,
+                                        epAddr = addr,
+                                        epType = ep.type,
+                                        queuedAtMs = SystemClock.elapsedRealtime(),
+                                    )
                                     pendingIntUrbs[seqnum] = req to cancelled
                                     val queued = runCatching {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1561,7 +1652,7 @@ object OtgUsbBridge {
                                         pendingIntUrbs.remove(seqnum)
                                         runCatching { req.close() }
                                         if (activeUrbs.remove(seqnum) != null) {
-                                            Log.d(TAG, "USB/IP int queue failed ep=0x${addr.toString(16)} seq=$seqnum")
+                                            Log.w(TAG, "USB/IP int queue failed ep=0x${addr.toString(16)} seq=$seqnum")
                                             writeRetSubmit(seqnum, -32, 0, null)
                                         }
                                     }
@@ -1597,8 +1688,9 @@ object OtgUsbBridge {
                                         val length = (setup[6].toInt() and 0xFF) or ((setup[7].toInt() and 0xFF) shl 8)
 
                                         when {
-                                            // SET_FEATURE(USB_PORT_FEAT_RESET) 拦截：避免向设备控制管道发非法请求导致 usbfs 错乱
+                                            // SET_FEATURE(USB_PORT_FEAT_RESET) 拦截：取消旧异步挂起 URB 防止残留包污染重启后的驱动，并避免向设备控制管道发非法请求
                                             reqType == 0x23 && req == 0x03 && value == 0x0004 -> {
+                                                cancelAllPendingAsyncUrbs("USB_PORT_FEAT_RESET")
                                                 status = 0
                                                 actualLen = 0
                                             }
@@ -1628,9 +1720,10 @@ object OtgUsbBridge {
                                                 inPayload = fb
                                                 status = 0
                                             }
-                                            // SET_CONFIGURATION：Android 内核枚举时已处于配置 1；重复下发 USBDEVFS_SETCONFIGURATION
-                                            // 会让 Synaptics FS7605 指纹仪等敏感外设掉线重枚举！仅在配置号真正变化时才切换
+                                            // SET_CONFIGURATION：先取消残留异步挂起 URB；Android 内核枚举时已处于配置 1，
+                                            // 重复下发 USBDEVFS_SETCONFIGURATION 会让 Synaptics FS7605 指纹仪等敏感外设掉线重枚举！仅在配置号真正变化时才切换
                                             reqType == 0x00 && req == 0x09 -> {
+                                                cancelAllPendingAsyncUrbs("SET_CONFIGURATION")
                                                 if (value != activeConfigId && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                                                     val cfg = (0 until liveDev.configurationCount)
                                                         .map { liveDev.getConfiguration(it) }
@@ -1722,7 +1815,7 @@ object OtgUsbBridge {
                                             }
                                         }
                                         if (status != 0) {
-                                            Log.d(
+                                            Log.w(
                                                 TAG,
                                                 "USB/IP EP0 err=$status seq=$seqnum reqType=0x${reqType.toString(16)} req=0x${req.toString(16)} val=0x${value.toString(16)} idx=$index len=$length",
                                             )
@@ -1791,7 +1884,7 @@ object OtgUsbBridge {
                                             stalledEndpoints.add(addr)
                                         }
                                         if (status != 0) {
-                                            Log.d(
+                                            Log.w(
                                                 TAG,
                                                 "USB/IP Bulk err=$status seq=$seqnum ep=0x${addr.toString(16)} len=$bufLen actual=$actualLen",
                                             )
