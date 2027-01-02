@@ -25,7 +25,7 @@ class LauncherBrandImageTest {
         val brandImageReferences = sources.sumOf { source ->
             Regex("R\\.drawable\\.ic_yunshu_brand").findAll(source).count()
         }
-        assertEquals(3, brandImageReferences)
+        assertEquals(4, brandImageReferences)
         assertTrue(sources.all { "painterResource(R.mipmap.ic_launcher)" !in it })
     }
 }

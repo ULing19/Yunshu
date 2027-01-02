@@ -216,7 +216,7 @@ impl Hosting {
         }
     }
 
-    /// 菜单里切换"不自动睡眠"（macOS，见 `host::power`）。`hub`：本进程里的被控端用的状态（就是托盘的）
+    /// 菜单里切换"不自动睡眠"（Windows / macOS，见 `host::power`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_prevent_sleep(&self, hub: &StatusHub, on: bool) {
         match self {
             Hosting::InProcess(_) => {
@@ -224,9 +224,8 @@ impl Hosting {
                 // 要写配置文件，不在主线程上做
                 std::thread::spawn(move || host::set_prevent_sleep(&hub, on));
             }
-            // 服务里的被控端没有这一项（`HostStatus::prevent_sleep` 是 `None`，菜单里不显示）
             #[cfg(windows)]
-            Hosting::Service(_) => {}
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetPreventSleep { on }),
         }
     }
 

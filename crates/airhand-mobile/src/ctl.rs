@@ -189,6 +189,8 @@ pub enum Cmd {
     },
     /// 查询该会话当前是否有正在进行中的文件传输或等待对端放好文件
     FilesBusy { sid: u32 },
+    /// 通知控制端底层网络已切换或从后台唤醒（无须活跃会话 sid；不打断健康迁移会话）
+    ControllerNetworkChanged,
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -382,6 +384,10 @@ impl Ctl {
             }
             Cmd::FilesBusy { sid } => {
                 return json!({ "ok": self.svc.files_busy(sid) }).to_string();
+            }
+            Cmd::ControllerNetworkChanged => {
+                self.svc.network_changed();
+                Ok(())
             }
             Cmd::Session(c) => {
                 if let Command::Disconnect { sid } = c
@@ -670,5 +676,8 @@ mod tests {
             c5,
             Cmd::Connect { opts, .. } if opts.transfer_only
         ));
+
+        let c6: Cmd = serde_json::from_str(r#"{"cmd":"controllerNetworkChanged"}"#).unwrap();
+        assert!(matches!(c6, Cmd::ControllerNetworkChanged));
     }
 }

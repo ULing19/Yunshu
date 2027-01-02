@@ -1399,3 +1399,30 @@ test("RemoteInput 在 onImeInput 启用时拦截 isComposing / Process / 229 且
   assert.equal(sent.length, 1);
   assert.equal(sent[0].type, "key");
 });
+
+test("已建立过的会话在临时断网时不永久放弃，且 serverConnected 与恢复前台立即唤醒重连", () => {
+  const { session: s, timers } = sessionHarness();
+  s.connectedOnce = true;
+  s.retries = 40;
+  s.scheduleRetry({ kind: "hostUnresponsive" });
+  assert.equal(s.state, "reconnecting");
+  assert.equal(timers.length, 1);
+
+  let retried = 0;
+  s.retryNow = () => { retried += 1; };
+  s.serverConnected();
+  assert.equal(retried, 1);
+
+  // 未建立过的会话在达到上限后仍会关闭
+  s.connectedOnce = false;
+  s.retries = 30;
+  s.scheduleRetry({ kind: "hostUnresponsive" });
+  assert.equal(s.state, "closed");
+
+  // 恢复前台唤醒 reconnecting / waiting
+  s.connectedOnce = true;
+  s.state = "reconnecting";
+  s.sid = null;
+  s.resumeFromBackground();
+  assert.equal(retried, 2);
+});

@@ -75,20 +75,43 @@ class ControllerClient(
         }
     }
 
-    /** 切换 Wi-Fi / 流量时如果当前未连上服务器，跳过指数退避立刻重连；已连上时交由 QUIC 无缝迁移 */
-    private fun onNetworkChanged() = synchronized(lock) {
-        if (handle != 0L && foreground && users == 0 && _server.value is ServerState.Disconnected) {
-            stopLocked()
-            startLocked()
+    /** 非阻塞通知底层控制端网络发生变化或回到前台：唤醒退避并触发 3 秒无损探活，不打断健康迁移会话 */
+    fun notifyNetworkChanged() {
+        val h = handle
+        if (h == 0L) return
+        thread(name = "airhand-ctl-net", isDaemon = true) {
+            if (handle == h) {
+                runCatching { Native.ctlCall(h, Commands.controllerNetworkChanged().toString()) }
+            }
         }
     }
 
-    /** 底层物理网卡或 VPN 绑定句柄变更：空闲或断连状态立刻重建 endpoint，防止平板 Wi-Fi 绑定过期 netId 或错走代理 */
-    fun onPhysicalNetworkChanged() = synchronized(lock) {
-        if (handle != 0L && users == 0 && foreground) {
-            stopLocked()
-            startLocked()
+    /** 切换 Wi-Fi / 流量时如果当前未连上服务器且无活跃会话，跳过退避立刻重连；否则通知 Rust 探测/唤醒 */
+    private fun onNetworkChanged() {
+        val shouldNotify = synchronized(lock) {
+            if (handle != 0L && foreground && users == 0 && _server.value is ServerState.Disconnected) {
+                stopLocked()
+                startLocked()
+                false
+            } else {
+                handle != 0L
+            }
         }
+        if (shouldNotify) notifyNetworkChanged()
+    }
+
+    /** 底层物理网卡或 VPN 绑定句柄变更：空闲状态立刻重建 endpoint；有活跃会话时触发无损探测与唤醒 */
+    fun onPhysicalNetworkChanged() {
+        val shouldNotify = synchronized(lock) {
+            if (handle != 0L && users == 0 && foreground) {
+                stopLocked()
+                startLocked()
+                false
+            } else {
+                handle != 0L
+            }
+        }
+        if (shouldNotify) notifyNetworkChanged()
     }
 
     private fun acquireWifiLockLocked() {
@@ -114,15 +137,23 @@ class ControllerClient(
     }
 
     /** 应用进入 / 离开前台 */
-    fun setForeground(fg: Boolean) = synchronized(lock) {
-        foreground = fg
-        if (fg) {
-            main.removeCallbacks(stopLater)
-            startLocked()
-        } else if (users == 0) {
-            main.removeCallbacks(stopLater)
-            main.postDelayed(stopLater, IDLE_STOP_MS)
+    fun setForeground(fg: Boolean) {
+        val probeExisting = synchronized(lock) {
+            foreground = fg
+            if (fg) {
+                main.removeCallbacks(stopLater)
+                val existed = handle != 0L
+                startLocked()
+                existed
+            } else {
+                if (users == 0) {
+                    main.removeCallbacks(stopLater)
+                    main.postDelayed(stopLater, IDLE_STOP_MS)
+                }
+                false
+            }
         }
+        if (probeExisting) notifyNetworkChanged()
     }
 
     /** 会话开始用这条连接（会话结束时 [release]） */

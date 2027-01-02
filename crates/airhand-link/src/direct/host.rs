@@ -776,8 +776,8 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
 const FAST_PROBE_EVERY: Duration = Duration::from_millis(25);
 const FAST_PROBE_TICKS: u8 = 10;
 /// 直连掉回中转后，若连续这么久零回声且零直连入包（如对端切网 Wi-Fi↔5G / NAT 重映射），
-/// 主动关闭僵死直连并立即重开新一轮 P2P 协商（同时保留足够宽限避免 iOS/Android 短暂切后台 15s 误拆直连）。
-const DEAD_DIRECT_RECONNECT: Duration = Duration::from_secs(15);
+/// 主动关闭僵死直连并立即重开新一轮 P2P 协商（同时保留 8s 宽限避免瞬时抖动误拆直连）。
+const DEAD_DIRECT_RECONNECT: Duration = Duration::from_secs(8);
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
 async fn serve(s: &mut Session, conn: Connection, first: RecvStream, kind: PathKind) -> ServeExit {

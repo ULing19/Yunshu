@@ -674,17 +674,25 @@ class RemoteSession(
                         _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
                         break
                     }
-                    "notConnected", "serverTimeout", "serverLost" -> {
-                        if (!connectedOnce && attempts >= 3) {
+                    in TERMINAL_PROBLEMS -> {
+                        _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
+                        break
+                    }
+                    in SERVER_WAIT_PROBLEMS -> {
+                        if (!connectedOnce && attempts >= 4) {
                             _phase.value = Phase.Failed(p)
                             break
                         }
                         if (connectedOnce) _phase.value = Phase.Reconnecting(p)
-                        sleep(RETRY_MS * 2)
+                        sleep(reconnectBackoffMs(attempts))
                     }
                     else -> {
-                        _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
-                        break
+                        if (!connectedOnce && attempts >= 2) {
+                            _phase.value = Phase.Failed(p)
+                            break
+                        }
+                        if (connectedOnce) _phase.value = Phase.Reconnecting(p)
+                        sleep(reconnectBackoffMs(attempts))
                     }
                 }
             }
@@ -1583,6 +1591,22 @@ class RemoteSession(
         retryDirect(auto = true)
     }
 
+    /** 应用回到前台：立即唤醒等待/重连中的会话；仍在中转时延迟 1.5s 尝试升级回直连 */
+    fun onForegroundResumed() {
+        if (closed) return
+        val p = _phase.value
+        if (p is Phase.Reconnecting || p is Phase.WaitingHost) {
+            signal()
+            return
+        }
+        if (p == Phase.Live) {
+            scope.launch(Dispatchers.IO) {
+                delay(1_500L)
+                if (!closed && _phase.value == Phase.Live) retryDirect(auto = true)
+            }
+        }
+    }
+
     /** 当前处于中转时，主动请求被控端跳过退避立即发起新一轮 P2P 探测与无感切换。 */
     fun retryDirect(auto: Boolean = false) {
         val h = handle
@@ -2176,6 +2200,24 @@ class RemoteSession(
         private const val RETRY_MS = 800L
         private const val OFFLINE_RECHECK_MS = 60_000L
         private const val BACKGROUND_FPS = 2
+
+        private val TERMINAL_PROBLEMS = setOf(
+            "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed",
+            "pairingUnavailable", "connectionRejected", "peerIncompatible",
+            "directRequired", "accountRequired", "certMismatch", "incompatible",
+            "invalidCode", "rateLimited", "codeNotFound",
+        )
+        private val SERVER_WAIT_PROBLEMS = setOf(
+            "notConnected", "serverTimeout", "serverLost", "serverUnreachable",
+        )
+
+        internal fun reconnectBackoffMs(attempt: Int): Long = when {
+            attempt <= 1 -> 400L
+            attempt == 2 -> 800L
+            attempt == 3 -> 1_500L
+            attempt == 4 -> 3_000L
+            else -> 5_000L
+        }
 
         /** 放大的手势停下来这么久才按新的大小要分辨率 */
         private const val ZOOM_SETTLE_MS = 400L

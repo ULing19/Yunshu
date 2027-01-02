@@ -395,6 +395,7 @@ object Commands {
     fun filesBusy(sid: Int): JSONObject = cmd("filesBusy", sid)
     fun retryDirect(sid: Int): JSONObject = cmd("retryDirect", sid)
     fun networkChanged(sid: Int): JSONObject = cmd("networkChanged", sid)
+    fun controllerNetworkChanged(): JSONObject = JSONObject().put("cmd", "controllerNetworkChanged")
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 }
 

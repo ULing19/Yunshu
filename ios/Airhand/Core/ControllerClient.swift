@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import UIKit
 
@@ -19,10 +20,34 @@ final class ControllerClient {
     @ObservationIgnored private let learnTrust: (String, String) -> Void
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
+    @ObservationIgnored private var networkHandlers: [UUID: () -> Void] = [:]
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let pathQueue = DispatchQueue(label: "airhand.netmon")
+    @ObservationIgnored private var sawInitialPath = false
+    @ObservationIgnored private var lastInterfaces: Set<String> = []
 
     init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
         self.settings = settings
         self.learnTrust = learnTrust
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let ifaces = Set(path.availableInterfaces.map { $0.name })
+            if !self.sawInitialPath {
+                self.sawInitialPath = true
+                self.lastInterfaces = ifaces
+                return
+            }
+            let changed = ifaces != self.lastInterfaces
+            self.lastInterfaces = ifaces
+            if path.status == .satisfied || changed {
+                self.notifyNetworkChanged()
+                self.lock.lock()
+                let handlers = Array(self.networkHandlers.values)
+                self.lock.unlock()
+                handlers.forEach { $0() }
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
     }
 
     /// 当前的句柄，没有连接（例如设置不对）时为 0
@@ -44,17 +69,35 @@ final class ControllerClient {
         return id
     }
 
+    func onNetworkChanged(_ f: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        lock.lock(); networkHandlers[id] = f; lock.unlock()
+        return id
+    }
+
     func removeHandler(_ id: UUID) {
-        lock.lock(); hostOnlineHandlers[id] = nil; serverHandlers[id] = nil; lock.unlock()
+        lock.lock(); hostOnlineHandlers[id] = nil; serverHandlers[id] = nil; networkHandlers[id] = nil; lock.unlock()
+    }
+
+    /// 非阻塞通知底层控制端网络切换或回到前台，唤醒退避并触发无损 3 秒探活
+    func notifyNetworkChanged() {
+        let h = handle
+        guard h != 0 else { return }
+        DispatchQueue.global().async { [weak self] in
+            guard self?.handle == h else { return }
+            _ = Native.ctlCall(h, Json.string(Commands.controllerNetworkChanged()))
+        }
     }
 
     func setForeground(_ fg: Bool) {
         lock.lock()
         foreground = fg
+        let existed = _handle != 0
         lock.unlock()
         if fg {
             stopWork?.cancel()
             start()
+            if existed { notifyNetworkChanged() }
         } else {
             scheduleStop()
         }

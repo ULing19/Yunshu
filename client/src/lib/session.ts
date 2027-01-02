@@ -136,7 +136,7 @@ const MAX_RETRIES = 30;
 /** 等对方上线时，保险起见每隔这么久也试一次（正常情况下服务器会在对方上线时马上通知） */
 const WAIT_CHECK_MS = 60_000;
 /** 没连上服务器（网页版还有控制端服务）时多久试一次；连上时马上会试（serverConnected） */
-const NO_SERVER_RETRY_MS = 5_000;
+const NO_SERVER_RETRY_MS = 2_500;
 /**
  * 服务器的明确回答：自动重试只会被当成在猜控制码。
  * kicked：重连凭证作废了（对方断开过所有控制端，或者换了控制码），连上过的会话不再自动重连（见 connect）。
@@ -554,7 +554,7 @@ export class RemoteSession {
       this.onNetOnline = () => {
         if (this.disposed) return;
         this.networkChangedAt = performance.now();
-        if (this.state === "reconnecting") {
+        if (this.state === "reconnecting" || this.state === "waiting") {
           this.retryNow();
         } else if (this.state === "live" && this.sid !== null) {
           this.command({ cmd: "networkChanged", sid: this.sid });
@@ -566,6 +566,7 @@ export class RemoteSession {
     if (typeof document !== "undefined") {
       this.onDocVisible = () => {
         if (document.visibilityState === "visible") {
+          this.resumeFromBackground();
           // 返回前台后留出 2s 给仍在存活的直连探针自动回切，若仍停留中转再触发主动重探升级 P2P
           clearTimeout(this.directResumeTimer);
           this.directResumeTimer = window.setTimeout(() => {
@@ -838,15 +839,20 @@ export class RemoteSession {
       this.state = "reconnecting";
       delay = NO_SERVER_RETRY_MS;
     } else {
-      if (this.retries >= MAX_RETRIES) {
+      if (!this.connectedOnce && this.retries >= MAX_RETRIES) {
         this.state = "closed";
         this.emit();
         return;
       }
       this.state = "reconnecting";
-      delay = handoff && this.retries === 0
-        ? 0
-        : Math.min(1000 * 2 ** Math.min(this.retries, 3), 8000);
+      if (this.connectedOnce && this.retries >= 15) {
+        // 已建立过的会话在临时断网期间不永久退出，转入低频保活重连，网络恢复/上线通知会立刻唤醒
+        delay = 10_000;
+      } else {
+        delay = handoff && this.retries === 0
+          ? 0
+          : Math.min(500 * 2 ** Math.min(this.retries, 4), 8000);
+      }
       this.retries++;
     }
     this.emit();
@@ -867,10 +873,9 @@ export class RemoteSession {
     if (this.state === "waiting") this.retryNow();
   }
 
-  /** 与服务器（重新）连上了：服务器不记得断线前谁在等谁，在等的会话马上再试一次 */
+  /** 与服务器（重新）连上了：服务器不记得断线前谁在等谁，在等或重连中的会话马上再试一次 */
   serverConnected() {
-    const kind = this.closedReason?.kind;
-    if (this.state === "waiting" || (this.state === "reconnecting" && kind && NO_SERVER.has(kind))) this.retryNow();
+    if (this.state === "waiting" || this.state === "reconnecting") this.retryNow();
   }
 
   /**

@@ -146,6 +146,9 @@ final class RemoteSession {
             if s.isConnected, was?.isConnected != true { self?.signal() }
             was = s
         })
+        handlerIds.append(client.onNetworkChanged { [weak self] in
+            self?.onNetworkChanged()
+        })
         let t = Thread { [weak self] in self?.run() }
         t.name = "airhand-session"
         t.qualityOfService = .userInteractive
@@ -159,6 +162,31 @@ final class RemoteSession {
         woken = true
         wake.broadcast()
         wake.unlock()
+    }
+
+    private func onNetworkChanged() {
+        guard !closed else { return }
+        if phase != .live {
+            signal()
+            return
+        }
+        let s = sid
+        let h = client.handle
+        guard h != 0, s >= 0 else { return }
+        DispatchQueue.global().async {
+            _ = Native.ctlCall(h, Json.string(Commands.networkChanged(UInt32(s))))
+            _ = Native.ctlCall(h, Json.string(Commands.retryDirect(UInt32(s))))
+        }
+    }
+
+    private static func reconnectBackoff(_ attempt: Int) -> Double {
+        switch attempt {
+        case ...1: return 0.4
+        case 2: return 0.8
+        case 3: return 1.5
+        case 4: return 3.0
+        default: return 5.0
+        }
     }
 
     private func sleep(_ seconds: Double) {
@@ -241,16 +269,26 @@ final class RemoteSession {
                 if retryPlain { continue }
                 setPhase(connectedOnce ? .ended(p) : .failed(p))
                 return
-            case "notConnected", "serverTimeout", "serverLost":
-                if !connectedOnce && attempts >= 3 {
+            case "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed",
+                 "pairingUnavailable", "connectionRejected", "peerIncompatible",
+                 "directRequired", "accountRequired", "certMismatch", "incompatible",
+                 "invalidCode", "rateLimited", "codeNotFound":
+                setPhase(connectedOnce ? .ended(p) : .failed(p))
+                return
+            case "notConnected", "serverTimeout", "serverLost", "serverUnreachable":
+                if !connectedOnce && attempts >= 4 {
                     setPhase(.failed(p))
                     return
                 }
                 if connectedOnce { setPhase(.reconnecting(p)) }
-                sleep(1.6)
+                sleep(Self.reconnectBackoff(attempts))
             default:
-                setPhase(connectedOnce ? .ended(p) : .failed(p))
-                return
+                if !connectedOnce && attempts >= 2 {
+                    setPhase(.failed(p))
+                    return
+                }
+                if connectedOnce { setPhase(.reconnecting(p)) }
+                sleep(Self.reconnectBackoff(attempts))
             }
         }
     }

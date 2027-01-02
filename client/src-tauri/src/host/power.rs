@@ -86,6 +86,8 @@ mod imp {
 
     /// 有几个 [`super::Awake`]，电源请求的句柄（`HANDLE` 不能跨线程，存它的值）
     static STATE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+    /// 有几个 [`super::Hosting`]，仅阻止系统空闲睡眠（不阻止熄屏）的电源请求句柄
+    static IDLE: Mutex<(usize, usize)> = Mutex::new((0, 0));
     /// 后台唤醒线程的节流时间戳，避免短时间内重复刷出唤醒线程
     static LAST_WAKE: Mutex<Option<Instant>> = Mutex::new(None);
     const WAKE_MIN_INTERVAL: Duration = Duration::from_millis(400);
@@ -138,6 +140,64 @@ mod imp {
             let _ = CloseHandle(h);
         }
         info!("the display may turn off again");
+    }
+
+    fn apply_idle(st: &mut (usize, usize)) {
+        let want = st.0 > 0 && super::prevent_sleep();
+        if want && st.1 == 0 {
+            let reason = REASON_CONTEXT {
+                Version: 0,
+                Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                Reason: REASON_CONTEXT_0 {
+                    SimpleReasonString: PWSTR(
+                        w!("Airhand: Prevent automatic sleeping").as_ptr() as *mut u16
+                    ),
+                },
+            };
+            match unsafe { PowerCreateRequest(&reason) } {
+                Ok(h) => {
+                    if let Err(e) = unsafe { PowerSetRequest(h, PowerRequestSystemRequired) } {
+                        warn!("can't prevent automatic sleep: {e}");
+                        unsafe {
+                            let _ = CloseHandle(h);
+                        }
+                    } else {
+                        st.1 = h.0 as usize;
+                        info!("preventing automatic system sleep while host runs");
+                    }
+                }
+                Err(e) => warn!("can't create idle power request: {e}"),
+            }
+        } else if !want && st.1 != 0 {
+            let h = HANDLE(std::mem::take(&mut st.1) as *mut _);
+            unsafe {
+                let _ = PowerClearRequest(h, PowerRequestSystemRequired);
+                let _ = CloseHandle(h);
+            }
+            info!("the computer may sleep again");
+        }
+    }
+
+    pub fn host_started() {
+        let mut st = IDLE.lock().unwrap();
+        st.0 += 1;
+        apply_idle(&mut st);
+    }
+
+    pub fn host_stopped() {
+        let mut st = IDLE.lock().unwrap();
+        st.0 = st.0.saturating_sub(1);
+        apply_idle(&mut st);
+    }
+
+    pub fn refresh() {
+        let mut st = IDLE.lock().unwrap();
+        apply_idle(&mut st);
+    }
+
+    #[cfg(test)]
+    pub fn holding_idle() -> bool {
+        IDLE.lock().unwrap().1 != 0
     }
 
     fn send_wake_mouse() {
@@ -811,21 +871,43 @@ pub fn prevent_sleep() -> bool {
 /// 打开 / 关掉"不自动睡眠"，马上生效（保存进 config.toml 的是调用的一方，见 `host::set_prevent_sleep`）
 pub fn set_prevent_sleep(on: bool) {
     PREVENT_SLEEP.store(on, Ordering::Relaxed);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     imp::refresh();
 }
 
 /// 被控端开始运行（见 [`Hosting`]）
 pub fn hosting() -> Hosting {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     imp::host_started();
     Hosting(())
 }
 
 impl Drop for Hosting {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         imp::host_stopped();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::*;
+
+    #[test]
+    fn prevent_sleep_toggles_idle_power_request_on_windows() {
+        let was = prevent_sleep();
+        set_prevent_sleep(false);
+        let host = hosting();
+        assert!(!imp::holding_idle());
+        set_prevent_sleep(true);
+        assert!(imp::holding_idle());
+        set_prevent_sleep(false);
+        assert!(!imp::holding_idle());
+        set_prevent_sleep(true);
+        assert!(imp::holding_idle());
+        drop(host);
+        assert!(!imp::holding_idle());
+        set_prevent_sleep(was);
     }
 }
 

@@ -635,6 +635,16 @@ impl ControllerService {
         Self { inner, task }
     }
 
+    /// 通知底层信令与所有活跃会话网络环境发生变化（Wi-Fi↔5G、VPN 切换、休眠唤醒）：
+    /// 断线退避期间立刻重连，已连接状态下触发非破坏性 3 秒探活，仅在真正失联时重建连接。
+    pub fn network_changed(&self) {
+        self.inner.network_changed.notify_one();
+        let sessions = self.inner.sessions.lock().unwrap();
+        for session in sessions.values() {
+            session.feedback.network_changed.notify_one();
+        }
+    }
+
     /// 替换本服务器上订阅的设备。与等待重连的会话无关；空列表取消订阅。
     /// 界面在服务器断开时清除快照，重连后的快照仍带着当前的 `generation`。
     pub fn watch_devices(
@@ -2099,6 +2109,7 @@ async fn run(inner: Arc<Inner>, report: Report) {
         tokio::select! {
             () = reconnect.end("controller", result) => {}
             () = inner.network_changed.notified() => {}
+            () = net::wait_backoff_route_wake(&inner.cfg.server) => {}
         }
     }
 }
@@ -2145,20 +2156,9 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     {
         devices.mark_changed();
     }
-    // 空闲的信令连接也可能仍绑定旧网卡。给 QUIC 的两秒保活留出往返时间，
+    // 监听显式网络切换、本机出口 IP 变更与休眠唤醒；给 QUIC 的两秒保活留出往返时间，
     // 确认没有收到任何新包才重建，避免拿失效连接做公网地址交换。
-    let signal_stale = async {
-        loop {
-            inner.network_changed.notified().await;
-            // 等旧链路的尾包到齐，避免把它们当作新网卡可用的证据。
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let received = sig.conn.stats().udp_rx.datagrams;
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            if sig.conn.stats().udp_rx.datagrams == received {
-                return;
-            }
-        }
-    };
+    let signal_stale = net::wait_signal_stale(&sig.conn, Some(&inner.network_changed));
     let inner = inner.clone();
     let writer = async move {
         loop {

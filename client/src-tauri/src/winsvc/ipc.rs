@@ -122,6 +122,10 @@ pub enum ToAgent {
     SetLockOnEnd {
         on: bool,
     },
+    /// 托盘菜单、设置里的"不自动睡眠"（见 `crate::host::power`）：写进 config.toml，马上生效
+    SetPreventSleep {
+        on: bool,
+    },
     /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
@@ -403,6 +407,11 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub, owner: &TrayOwner)
             let hub = hub.clone();
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::set_lock_on_end(&hub, on)).await;
+        }
+        ToAgent::SetPreventSleep { on } => {
+            let hub = hub.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::host::set_prevent_sleep(&hub, on)).await;
         }
         ToAgent::SetUpdate { channel, check } => {
             let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))

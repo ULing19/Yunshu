@@ -196,6 +196,9 @@ class AirhandApp : Application() {
                     controller.setForeground(true)
                     backgroundTransfer.setForeground(true)
                 }
+                for (s in _sessions.value) {
+                    s.onForegroundResumed()
+                }
                 startAccountVerification()
             }
 

@@ -235,8 +235,8 @@ impl HostService {
         clock::init();
         virtual_display::install_panic_hook();
         let lock_on_end = Some(ending::lock_on_end());
-        // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
-        let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
+        // 不自动睡眠在 Windows 与 macOS 上均生效
+        let prevent_sleep = cfg!(any(windows, target_os = "macos")).then(power::prevent_sleep);
         hub.send_if_modified(|s| {
             let changed =
                 s.host.lock_on_end != lock_on_end || s.host.prevent_sleep != prevent_sleep;

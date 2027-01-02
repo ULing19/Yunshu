@@ -16,9 +16,10 @@
 //! 连中转的 UDP socket 也是打洞、直连用的那一个（服务器看到的就是它在 NAT 上的映射，见 [`crate::direct`]）：
 //! [`Signal`] 带着它的 [`Endpoint`] 和 [`Punch`]。被控端在它上面接受控制端连过来的直连（[`crate::direct::DirectHub`]）。
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::wire::read_frame;
@@ -699,7 +700,22 @@ async fn handshake(
         }
 
         if resolved_addrs.is_empty() {
-            bail!("{} has no usable IP address", cfg.server);
+            let cached = cached_relay_addrs(&cfg.server);
+            if !cached.is_empty() {
+                warn!(
+                    server = %cfg.server,
+                    cached = ?cached,
+                    "DNS unavailable during handoff; falling back to last known good relay IP"
+                );
+                resolved_addrs = cached;
+            } else {
+                bail!("{} has no usable IP address", cfg.server);
+            }
+        } else {
+            let cached = cached_relay_addrs(&cfg.server);
+            if !cached.is_empty() {
+                prioritize_cached_winner(&mut resolved_addrs, &cached);
+            }
         }
 
         // Android 底层通过 android_setsocknetwork 将双栈 [::]:0 直接绑定至物理网络，
@@ -748,6 +764,7 @@ async fn handshake(
             default_route(resolved_addrs)
         }
     };
+    let resolved_addrs_snapshot: Vec<SocketAddr> = addrs.iter().map(|(a, _)| *a).collect();
     let expected = cfg.expected();
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
@@ -782,6 +799,7 @@ async fn handshake(
         }
         .into());
     }
+    record_good_relay_addrs(&cfg.server, conn.remote_address(), &resolved_addrs_snapshot);
     let nic = {
         let local = endpoint.local_addr().ok();
         let peer = conn.remote_address();
@@ -806,6 +824,178 @@ async fn handshake(
         nic,
         tun_proxy,
     })
+}
+
+/// 最近成功验证过的中转服务器真实地址缓存（仅在 DNS 临时失效/切换网络抖动时兜底，并优先探测上次成功地址）。
+static LAST_GOOD_RELAY_ADDRS: OnceLock<Mutex<HashMap<String, Vec<SocketAddr>>>> = OnceLock::new();
+const MAX_CACHED_RELAY_ADDRS: usize = 8;
+
+fn is_cacheable_relay_addr(addr: SocketAddr) -> bool {
+    let ip = addr.ip();
+    !ip.is_loopback() && !crate::nic::is_fake_ip(ip) && !is_proxy_fake_ip(ip)
+}
+
+fn record_good_relay_addrs(server: &str, winner: SocketAddr, resolved: &[SocketAddr]) {
+    if !is_cacheable_relay_addr(winner) {
+        return;
+    }
+    let mut list = Vec::with_capacity(MAX_CACHED_RELAY_ADDRS);
+    list.push(winner);
+    for &addr in resolved {
+        if list.len() >= MAX_CACHED_RELAY_ADDRS {
+            break;
+        }
+        if is_cacheable_relay_addr(addr) && !list.contains(&addr) {
+            list.push(addr);
+        }
+    }
+    let map = LAST_GOOD_RELAY_ADDRS.get_or_init(Default::default);
+    map.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(server.trim().to_string(), list);
+}
+
+fn cached_relay_addrs(server: &str) -> Vec<SocketAddr> {
+    let Some(map) = LAST_GOOD_RELAY_ADDRS.get() else {
+        return Vec::new();
+    };
+    map.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(server.trim())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn prioritize_cached_winner(addrs: &mut Vec<SocketAddr>, cached: &[SocketAddr]) {
+    let Some(&winner) = cached.first() else {
+        return;
+    };
+    if let Some(pos) = addrs.iter().position(|a| *a == winner)
+        && pos > 0
+    {
+        addrs.remove(pos);
+        addrs.insert(0, winner);
+    }
+}
+
+/// 纯内核路由表查询（零网络发包）：返回当前到达 `peer` 时系统选择的本地出口 IP。
+pub(crate) fn probe_outbound_ip(peer: SocketAddr) -> Option<std::net::IpAddr> {
+    if peer.ip().is_loopback() {
+        return None;
+    }
+    let bind = if peer.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = std::net::UdpSocket::bind(bind).ok()?;
+    sock.connect(peer).ok()?;
+    sock.local_addr()
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_unspecified())
+}
+
+/// 判断单调时钟或挂钟是否发生系统休眠/唤醒跳变。
+pub(crate) fn is_clock_sleep_jump(mono_dt: Duration, wall_dt: Duration) -> bool {
+    mono_dt >= Duration::from_secs(10) || wall_dt > mono_dt + Duration::from_secs(6)
+}
+
+/// 信令连接失活探测（被控端、控制端共用）：
+/// 监听显式网络切换通知、本机出口 IP 变化与系统休眠/唤醒时钟跳变；
+/// 触发后等待 QUIC 2 秒保活往返，仅在确实零收包时返回以触发重建，不误杀成功迁移的健康连接。
+pub(crate) async fn wait_signal_stale(
+    conn: &Connection,
+    external_wake: Option<&tokio::sync::Notify>,
+) {
+    let peer = conn.remote_address();
+    let watch_os = !peer.ip().is_loopback();
+    let mut baseline_ip = watch_os.then(|| probe_outbound_ip(peer)).flatten();
+    let mut last_mono = Instant::now();
+    let mut last_wall = std::time::SystemTime::now();
+    let mut tick = tokio::time::interval(Duration::from_secs(3));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick.tick().await;
+    loop {
+        tokio::select! {
+            _ = async {
+                if let Some(n) = external_wake {
+                    n.notified().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+            _ = tick.tick(), if watch_os => {
+                let now_mono = Instant::now();
+                let now_wall = std::time::SystemTime::now();
+                let mono_dt = now_mono.saturating_duration_since(last_mono);
+                let wall_dt = now_wall.duration_since(last_wall).unwrap_or(Duration::ZERO);
+                last_mono = now_mono;
+                last_wall = now_wall;
+                let cur_ip = probe_outbound_ip(peer);
+                let jumped = is_clock_sleep_jump(mono_dt, wall_dt);
+                let ip_changed = cur_ip != baseline_ip;
+                baseline_ip = cur_ip;
+                if !jumped && !ip_changed {
+                    continue;
+                }
+            }
+        }
+        // 等旧链路的尾包到齐，避免把它们当作新网卡可用的证据。
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let received = conn.stats().udp_rx.datagrams;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if conn.stats().udp_rx.datagrams == received {
+            return;
+        }
+        baseline_ip = watch_os.then(|| probe_outbound_ip(peer)).flatten();
+        last_mono = Instant::now();
+        last_wall = std::time::SystemTime::now();
+    }
+}
+
+/// 退避等待期间监听可用路由出现/切换或系统唤醒，立即打断指数退避重连。
+pub(crate) async fn wait_backoff_route_wake(server: &str) {
+    let trimmed = server.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("127.")
+        || trimmed.starts_with("[::1]")
+        || trimmed.starts_with("localhost:")
+    {
+        std::future::pending::<()>().await;
+    }
+    let probe_peer = cached_relay_addrs(trimmed)
+        .into_iter()
+        .find(|a| !a.ip().is_loopback())
+        .unwrap_or_else(|| SocketAddr::from(([1, 1, 1, 1], 443)));
+    let mut baseline_ip = probe_outbound_ip(probe_peer);
+    let mut last_mono = Instant::now();
+    let mut last_wall = std::time::SystemTime::now();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let now_mono = Instant::now();
+        let now_wall = std::time::SystemTime::now();
+        let mono_dt = now_mono.saturating_duration_since(last_mono);
+        let wall_dt = now_wall.duration_since(last_wall).unwrap_or(Duration::ZERO);
+        last_mono = now_mono;
+        last_wall = now_wall;
+        if is_clock_sleep_jump(mono_dt, wall_dt) {
+            return;
+        }
+        let cur_ip = probe_outbound_ip(probe_peer);
+        let route_ready_or_changed = match (baseline_ip, cur_ip) {
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) if a != b => true,
+            _ => false,
+        };
+        if route_ready_or_changed {
+            return;
+        }
+        baseline_ip = cur_ip;
+    }
 }
 
 /// 根据已连接的对端地址或本地绑定地址，解析当前生效的本地网卡名（供 HUD 与排障展示）。
@@ -924,8 +1114,8 @@ pub struct Reconnect {
 }
 
 impl Reconnect {
-    const FIRST: Duration = Duration::from_millis(500);
-    const MAX: Duration = Duration::from_secs(10);
+    const FIRST: Duration = Duration::from_millis(300);
+    const MAX: Duration = Duration::from_secs(6);
     const STABLE: Duration = Duration::from_secs(20);
     const FATAL: Duration = Duration::from_secs(60);
 
@@ -1047,5 +1237,59 @@ mod tests {
             .with_store(Arc::new(MemoryTrust::with("a:1", Some([3; 32]))));
         assert!(pinned.pinned());
         assert_eq!(pinned.expected(), Some([0xab; 32]));
+    }
+
+    #[test]
+    fn relay_ip_cache_filters_fake_and_loopback_and_promotes_winner() {
+        let server = "cache-test.invalid:4433";
+        let fake: SocketAddr = "198.18.0.5:4433".parse().unwrap();
+        let loopb: SocketAddr = "127.0.0.1:4433".parse().unwrap();
+        let a: SocketAddr = "203.0.113.10:4433".parse().unwrap();
+        let b: SocketAddr = "203.0.113.20:4433".parse().unwrap();
+        let c: SocketAddr = "203.0.113.30:4433".parse().unwrap();
+
+        record_good_relay_addrs(server, fake, &[a, b]);
+        assert!(cached_relay_addrs(server).is_empty());
+        record_good_relay_addrs(server, loopb, &[a, b]);
+        assert!(cached_relay_addrs(server).is_empty());
+
+        record_good_relay_addrs(server, b, &[a, fake, loopb, b, c]);
+        let cached = cached_relay_addrs(server);
+        assert_eq!(cached, vec![b, a, c]);
+
+        let mut resolved = vec![a, c, b];
+        prioritize_cached_winner(&mut resolved, &cached);
+        assert_eq!(resolved, vec![b, a, c]);
+
+        let extra: Vec<SocketAddr> = (1..=12)
+            .map(|i| format!("203.0.113.{i}:4433").parse().unwrap())
+            .collect();
+        record_good_relay_addrs(server, c, &extra);
+        let capped = cached_relay_addrs(server);
+        assert_eq!(capped.len(), MAX_CACHED_RELAY_ADDRS);
+        assert_eq!(capped[0], c);
+    }
+
+    #[test]
+    fn sleep_jump_detector_handles_windows_macos_and_ntp_backward() {
+        assert!(!is_clock_sleep_jump(
+            Duration::from_secs(3),
+            Duration::from_secs(3)
+        ));
+        // Windows sleep: monotonic clock also jumps
+        assert!(is_clock_sleep_jump(
+            Duration::from_secs(15),
+            Duration::from_secs(15)
+        ));
+        // macOS/Android sleep: wall clock advances while monotonic lags
+        assert!(is_clock_sleep_jump(
+            Duration::from_secs(3),
+            Duration::from_secs(20)
+        ));
+        // NTP backward correction should not trigger a false wake
+        assert!(!is_clock_sleep_jump(
+            Duration::from_secs(3),
+            Duration::ZERO
+        ));
     }
 }

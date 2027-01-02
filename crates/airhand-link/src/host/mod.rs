@@ -156,7 +156,10 @@ pub async fn run<E, S, F>(
         reconnect.begin();
         let result = connect_once(&link, keep, &mut id, &events, &session, &mut cmds).await;
         events.offline();
-        reconnect.end("host", result).await;
+        tokio::select! {
+            () = reconnect.end("host", result) => {}
+            () = net::wait_backoff_route_wake(&link.server) => {}
+        }
     }
 }
 
@@ -255,6 +258,8 @@ where
     let mut rekey_again = false;
     let mut account_refresh = tokio::time::interval(Duration::from_secs(45));
     account_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let signal_stale = net::wait_signal_stale(&sig.conn, None);
+    tokio::pin!(signal_stale);
     loop {
         tokio::select! {
             _ = account_refresh.tick(), if sig.account_devices => {
@@ -377,6 +382,11 @@ where
                     sig.conn.close(quinn::VarInt::from_u32(0), b"new code");
                     return Ok(());
                 }
+            }
+            () = &mut signal_stale => {
+                warn!(code, "host signaling route became stale after network/sleep change; reconnecting");
+                sig.conn.close(quinn::VarInt::from_u32(0), b"host route stale");
+                bail!("host signaling route became unreachable");
             }
             reason = sig.conn.closed() => bail!(reason),
         }
