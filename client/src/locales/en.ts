@@ -1433,6 +1433,7 @@ const en: Record<MsgKey, Msg> = {
   "dp.ctxOpenDir": "Open folder",
   "dp.previewZoomIn": "Actual size",
   "dp.previewZoomReset": "Fit to window",
+  "dp.previewUnsupported": "Inline preview is not available for this file type. Send it to the other pane to open it locally.",
   "dp.propsBytes": "{human} ({bytes} bytes)",
   "uu.hostControlledTitle": "Controlled Now",
   "uu.hostControlledSub": "{count} device(s) currently controlling this PC",
@@ -1455,6 +1456,15 @@ const en: Record<MsgKey, Msg> = {
   "uu.heroDeviceCode": "Control ID",
   "uu.heroNoFav": "No favorites yet — star any device card to pin it here",
   "uu.heroHint": "Tip: Once connected, use clipboard sync, dual-pane file transfer, USB/OTG sharing, and remote terminal.",
+  "uu.settingsNav": "Settings",
+  "uu.heroControlling": "Controlling this device",
+  "uu.heroControlledBadge": "Active",
+  "uu.heroReturnSession": "Return",
+  "uu.heroDisconnect": "Disconnect",
+  "uu.heroFileTransfer": "Files",
+  "uu.heroWatchMode": "Watch",
+  "uu.heroTerminal": "Terminal",
+  "uu.heroDeviceInfo": "Device Info",
 };
 
 export default en;

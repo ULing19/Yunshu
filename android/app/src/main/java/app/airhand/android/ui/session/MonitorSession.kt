@@ -84,8 +84,11 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
+import app.airhand.android.data.Settings
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.SessionOverlayTheme
 import app.airhand.android.ui.TunnelToolsDialog
+import app.airhand.android.ui.sessionOverlayColor
 import app.airhand.android.ui.phone.QualityDeck
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
@@ -425,24 +428,30 @@ fun MonitorSession(
         )
     }
 
+    val monitorOpacity = settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+
     if (showTunnel && phase == RemoteSession.Phase.Live) {
         TunnelToolsDialog(
             session = session,
+            overlayAlpha = monitorOpacity,
             onDismiss = { showTunnel = false },
         )
     }
 
     if (confirmExit) {
-        ConfirmDialog(
-            title = stringResource(R.string.disconnect_title),
-            text = stringResource(R.string.monitor_disconnect_text, who),
-            confirm = stringResource(R.string.disconnect),
-            onDismiss = { confirmExit = false },
-            onConfirm = {
-                confirmExit = false
-                onExit()
-            },
-        )
+        SessionOverlayTheme {
+            ConfirmDialog(
+                title = stringResource(R.string.disconnect_title),
+                text = stringResource(R.string.monitor_disconnect_text, who),
+                confirm = stringResource(R.string.disconnect),
+                containerColor = sessionOverlayColor(monitorOpacity, minAlpha = 0.45f),
+                onDismiss = { confirmExit = false },
+                onConfirm = {
+                    confirmExit = false
+                    onExit()
+                },
+            )
+        }
     }
 }
 
@@ -469,12 +478,14 @@ private fun MonitorSettingsSheet(
     val audioOn by session.audioOn.collectAsState()
     val settings by app.settings.flow.collectAsState()
 
+    val sheetOpacity = settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+    SessionOverlayTheme {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        scrimColor = Color.Black.copy(alpha = 0.56f),
+        containerColor = sessionOverlayColor(sheetOpacity, minAlpha = 0.25f),
+        scrimColor = Color.Black.copy(alpha = 0.14f * sheetOpacity),
         dragHandle = {
             BottomSheetDefaults.DragHandle(
                 width = 38.dp,
@@ -676,5 +687,6 @@ private fun MonitorSettingsSheet(
                 }
             }
         }
+    }
     }
 }

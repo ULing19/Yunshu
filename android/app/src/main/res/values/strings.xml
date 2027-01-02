@@ -1421,5 +1421,25 @@
     <string name="dp_back">Back</string>
     <string name="tunnel_connected">Connected</string>
     <string name="tunnel_open_port_map">Port mapping</string>
+    <string name="sidebar_hide_mode">Sidebar &amp; orb hiding</string>
+    <string name="sidebar_hide_global">Always hide</string>
+    <string name="sidebar_hide_smart">Smart hide</string>
+    <string name="sidebar_hide_never">Never hide</string>
+    <string name="tablet_section_quality">Quality &amp; Resolution</string>
+    <string name="tablet_section_display">Display &amp; Window</string>
+    <string name="tablet_section_sidebar">Sidebar &amp; Opacity</string>
+    <string name="tablet_section_audio">Audio</string>
+    <string name="tablet_section_input">External Input</string>
+    <string name="devices_section_online">Online</string>
+    <string name="devices_section_offline">Offline</string>
+    <string name="devices_detail_enter">Enter Desktop</string>
+    <string name="devices_detail_files">Files</string>
+    <string name="devices_detail_watch">Watch</string>
+    <string name="devices_detail_terminal">Terminal</string>
+    <string name="devices_detail_tunnel">Port Map</string>
+    <string name="devices_detail_more">More</string>
+    <string name="devices_detail_quick">Quick Actions &amp; Info</string>
+    <string name="rail_session_live">Live</string>
+    <string name="rail_session_reconnecting">Reconn.</string>
 </resources>
 

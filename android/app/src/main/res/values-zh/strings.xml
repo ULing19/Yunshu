@@ -1415,5 +1415,25 @@
     <string name="dp_back">返回</string>
     <string name="tunnel_connected">已连接</string>
     <string name="tunnel_open_port_map">端口映射</string>
+    <string name="sidebar_hide_mode">侧栏与悬浮球隐藏</string>
+    <string name="sidebar_hide_global">全局隐藏</string>
+    <string name="sidebar_hide_smart">智能隐藏</string>
+    <string name="sidebar_hide_never">不隐藏</string>
+    <string name="tablet_section_quality">画质与分辨率</string>
+    <string name="tablet_section_display">画面与窗口</string>
+    <string name="tablet_section_sidebar">侧栏与透明度</string>
+    <string name="tablet_section_audio">声音</string>
+    <string name="tablet_section_input">外接鼠键</string>
+    <string name="devices_section_online">在线设备</string>
+    <string name="devices_section_offline">离线设备</string>
+    <string name="devices_detail_enter">进入桌面</string>
+    <string name="devices_detail_files">文件传输</string>
+    <string name="devices_detail_watch">观看模式</string>
+    <string name="devices_detail_terminal">终端</string>
+    <string name="devices_detail_tunnel">端口映射</string>
+    <string name="devices_detail_more">更多</string>
+    <string name="devices_detail_quick">快捷操作与设备信息</string>
+    <string name="rail_session_live">已连</string>
+    <string name="rail_session_reconnecting">重连</string>
 </resources>
 

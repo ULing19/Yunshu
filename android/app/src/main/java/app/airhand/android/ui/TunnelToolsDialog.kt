@@ -6,21 +6,30 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -198,14 +208,22 @@ fun DeviceTunnelDialog(
     } else {
         Dialog(
             onDismissRequest = onDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = c.surfaceContainer,
-                border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f)),
-                modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = 420.dp),
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
             ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = c.surfaceContainer,
+                    border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 420.dp),
+                ) {
                 Column(
                     Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -241,8 +259,26 @@ fun DeviceTunnelDialog(
                     }
                 }
             }
+            }
         }
     }
+}
+
+@Composable
+fun TunnelToolsInlinePanel(
+    session: RemoteSession,
+    initialTab: Int = 0,
+    isOverlay: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    TunnelToolsCore(
+        session = session,
+        initialTab = initialTab,
+        overlayAlpha = if (isOverlay) 0.58f else null,
+        isInline = true,
+        modifier = modifier,
+        onDismiss = {},
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -250,6 +286,26 @@ fun DeviceTunnelDialog(
 fun TunnelToolsDialog(
     session: RemoteSession,
     initialTab: Int = 0,
+    overlayAlpha: Float? = null,
+    onDismiss: () -> Unit,
+) {
+    if (overlayAlpha != null) {
+        SessionOverlayTheme {
+            TunnelToolsCore(session, initialTab, overlayAlpha, isInline = false, onDismiss = onDismiss)
+        }
+    } else {
+        TunnelToolsCore(session, initialTab, null, isInline = false, onDismiss = onDismiss)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TunnelToolsCore(
+    session: RemoteSession,
+    initialTab: Int,
+    overlayAlpha: Float?,
+    isInline: Boolean,
+    modifier: Modifier = Modifier,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -417,682 +473,798 @@ fun TunnelToolsDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = c.surfaceContainer,
-            border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f)),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .widthIn(max = 620.dp)
-                .fillMaxHeight(0.88f),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                // 顶栏
+    val isOverlay = overlayAlpha != null
+    val panelAlpha = (overlayAlpha ?: 1f).coerceIn(0.32f, 0.96f)
+    val containerBg = if (isOverlay) sessionOverlayColor(panelAlpha, minAlpha = 0.32f) else c.surfaceContainer
+    val cardBg = sessionOverlayCardColor(isOverlay, c.surfaceContainerHigh)
+    val cardBorder = sessionOverlayBorderColor(isOverlay, c.outlineVariant.copy(alpha = 0.55f))
+    val hairline = if (isOverlay) Color.White.copy(alpha = 0.10f) else c.outlineVariant.copy(alpha = 0.45f)
+    val copyBg = if (isOverlay) Color.White.copy(alpha = 0.06f) else c.surfaceContainerLowest
+
+    @Composable
+    fun ColumnScope.TabContent() {
+        statusBanner?.let { (ok, text) ->
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (ok) c.primary.copy(alpha = 0.14f) else c.errorContainer.copy(alpha = 0.45f),
+                border = BorderStroke(
+                    1.dp,
+                    if (ok) c.primary.copy(alpha = 0.35f) else c.error.copy(alpha = 0.4f),
+                ),
+            ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(c.primary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Outlined.Usb, null, tint = c.primary, modifier = Modifier.size(20.dp))
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) c.onSurface else c.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Outlined.Close, null, modifier = Modifier.size(15.dp))
                     }
-                    Column(Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                hostName.ifBlank { session.code },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF10B981)))
-                                Text(
-                                    stringResource(R.string.tunnel_connected),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF10B981),
-                                )
-                            }
-                        }
+                }
+            }
+        }
+
+        when (activeTab) {
+            1 -> {
+                // OTG 共享给被控电脑（烧录 / 调试 / USB/IP）
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            stringResource(R.string.tunnel_title),
+                            stringResource(R.string.tunnel_otg_intro),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ANDROID_BAUDS.forEach { b ->
+                                FilterChip(
+                                    selected = baud == b,
+                                    onClick = { baud = b },
+                                    label = { Text("$b", fontSize = 11.5.sp) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 若被控端是 Windows 且尚未安装 usbip-win2 驱动，醒目提示原因与解决方法
+                if (remoteReport?.platform == "windows" && remoteReport?.usbipClientReady == false) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            stringResource(R.string.tunnel_pc_driver_missing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         )
                     }
-                    IconButton(onClick = { refreshAll() }) {
-                        Icon(Icons.Outlined.Refresh, stringResource(R.string.tunnel_refresh))
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, stringResource(R.string.close))
-                    }
                 }
 
-                // 分段切换
-                Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                    YunshuSegmentedBar(
-                        items = listOf(
-                            YunshuSegment(stringResource(R.string.tunnel_tab_ports), Icons.Outlined.Router),
-                            YunshuSegment(stringResource(R.string.tunnel_tab_otg), Icons.Outlined.Usb),
-                            YunshuSegment(stringResource(R.string.tunnel_tab_remote), Icons.Outlined.Terminal),
-                        ),
-                        selectedIndex = activeTab,
-                        onSelect = { activeTab = it },
-                        showIcons = false,
-                        height = 38.dp,
-                    )
-                }
-
-                HorizontalDivider(
-                    Modifier.padding(top = 8.dp),
-                    color = c.outlineVariant.copy(alpha = 0.45f),
-                )
-
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    statusBanner?.let { (ok, text) ->
+                if (otgDevices.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, cardBorder),
+                    ) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Usb,
+                                null,
+                                tint = c.onSurfaceVariant,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                stringResource(R.string.tunnel_otg_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = { refreshAll() }) {
+                                Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.tunnel_otg_rescan))
+                            }
+                        }
+                    }
+                } else {
+                    otgDevices.forEach { dev ->
+                        val activeRule = rules.firstOrNull {
+                            it.direction == "reverse" &&
+                                (OtgUsbBridge.activeForRule(it.ruleId)?.let { b ->
+                                    b.deviceName == dev.deviceName || b.deviceKey == dev.deviceKey
+                                } ?: (it.busid == dev.busid))
+                        }
+                        val sharedToRemote = activeRule != null
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (ok) c.primary.copy(alpha = 0.12f) else c.errorContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = cardBg,
                             border = BorderStroke(
                                 1.dp,
-                                if (ok) c.primary.copy(alpha = 0.35f) else c.error.copy(alpha = 0.4f),
+                                if (sharedToRemote) c.primary.copy(alpha = 0.5f) else cardBorder,
                             ),
                         ) {
-                            Row(
+                            Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (ok) c.onSurface else c.error,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Outlined.Close, null, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    when (activeTab) {
-                        1 -> {
-                            // OTG 共享给被控电脑（烧录 / 调试 / USB/IP）
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = c.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.55f)),
-                            ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        stringResource(R.string.tunnel_otg_intro),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.onSurfaceVariant,
-                                    )
-                                    Row(
-                                        Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        ANDROID_BAUDS.forEach { b ->
-                                            FilterChip(
-                                                selected = baud == b,
-                                                onClick = { baud = b },
-                                                label = { Text("$b", fontSize = 11.5.sp) },
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                dev.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = c.primary.copy(alpha = 0.14f),
+                                            ) {
+                                                Text(
+                                                    stringResource(usbKindLabelRes(dev.kind)),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.primary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
                                         }
-                                    }
-                                }
-                            }
-
-                            // 若被控端是 Windows 且尚未安装 usbip-win2 驱动，醒目提示原因与解决方法
-                            if (remoteReport?.platform == "windows" && remoteReport?.usbipClientReady == false) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
-                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.tunnel_pc_driver_missing),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.onSurface,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    )
-                                }
-                            }
-
-                            if (otgDevices.isEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = c.surfaceContainerHigh.copy(alpha = 0.7f),
-                                    border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.45f)),
-                                ) {
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(18.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Usb,
-                                            null,
-                                            tint = c.onSurfaceVariant,
-                                            modifier = Modifier.size(28.dp),
-                                        )
                                         Text(
-                                            stringResource(R.string.tunnel_otg_empty),
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            buildString {
+                                                append(dev.vidPidHex.uppercase(Locale.US))
+                                                append(" · ")
+                                                append(dev.busid)
+                                                dev.chip?.let { append(" · ").append(it.displayName) }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = c.onSurfaceVariant,
                                         )
-                                        OutlinedButton(onClick = { refreshAll() }) {
-                                            Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(stringResource(R.string.tunnel_otg_rescan))
-                                        }
                                     }
                                 }
-                            } else {
-                                otgDevices.forEach { dev ->
-                                    val activeRule = rules.firstOrNull {
-                                        it.direction == "reverse" &&
-                                            (OtgUsbBridge.activeForRule(it.ruleId)?.let { b ->
-                                                b.deviceName == dev.deviceName || b.deviceKey == dev.deviceKey
-                                            } ?: (it.busid == dev.busid))
-                                    }
-                                    val sharedToRemote = activeRule != null
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = c.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (sharedToRemote) c.primary.copy(alpha = 0.5f) else c.outlineVariant.copy(alpha = 0.6f),
-                                        ),
+                                // 独占使用端切换：在本机使用 <-> 在被控电脑使用（切回本机立即释放 OTG 句柄）
+                                YunshuSegmentedBar(
+                                    items = listOf(
+                                        YunshuSegment(stringResource(R.string.tunnel_otg_use_local)),
+                                        YunshuSegment(stringResource(R.string.tunnel_otg_use_remote)),
+                                    ),
+                                    selectedIndex = if (sharedToRemote) 1 else 0,
+                                    onSelect = { idx ->
+                                        if (idx == 0 && activeRule != null) {
+                                            OtgUsbBridge.forgetAutoShare(dev.raw)
+                                            OtgUsbBridge.forgetAutoShareByRule(activeRule.ruleId)
+                                            session.removeTunnel(activeRule.ruleId)
+                                            OtgUsbBridge.stopBridge(activeRule.ruleId)
+                                            statusBanner = true to ctx.getString(R.string.tunnel_otg_returned_local, dev.title)
+                                        } else if (idx == 1 && !sharedToRemote && busyKey == null) {
+                                            startOtgShare(dev, if (dev.chip != null) "serial" else "usbip")
+                                        }
+                                    },
+                                    showIcons = false,
+                                    height = 34.dp,
+                                )
+                                if (dev.chip != null && !sharedToRemote) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Column(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Row(
-                                                Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        Text(
-                                                            dev.title,
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false),
-                                                        )
-                                                        Surface(
-                                                            shape = RoundedCornerShape(6.dp),
-                                                            color = c.primary.copy(alpha = 0.14f),
-                                                        ) {
-                                                            Text(
-                                                                stringResource(usbKindLabelRes(dev.kind)),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = c.primary,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                    Text(
-                                                        buildString {
-                                                            append(dev.vidPidHex.uppercase(Locale.US))
-                                                            append(" · ")
-                                                            append(dev.busid)
-                                                            dev.chip?.let { append(" · ").append(it.displayName) }
-                                                        },
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = c.onSurfaceVariant,
-                                                    )
-                                                }
-                                            }
-                                            // 独占使用端切换：在本机使用 <-> 在被控电脑使用（切回本机立即释放 OTG 句柄）
-                                            YunshuSegmentedBar(
-                                                items = listOf(
-                                                    YunshuSegment(stringResource(R.string.tunnel_otg_use_local)),
-                                                    YunshuSegment(stringResource(R.string.tunnel_otg_use_remote)),
-                                                ),
-                                                selectedIndex = if (sharedToRemote) 1 else 0,
-                                                onSelect = { idx ->
-                                                    if (idx == 0 && activeRule != null) {
-                                                        OtgUsbBridge.forgetAutoShare(dev.raw)
-                                                        OtgUsbBridge.forgetAutoShareByRule(activeRule.ruleId)
-                                                        session.removeTunnel(activeRule.ruleId)
-                                                        OtgUsbBridge.stopBridge(activeRule.ruleId)
-                                                        statusBanner = true to ctx.getString(R.string.tunnel_otg_returned_local, dev.title)
-                                                    } else if (idx == 1 && !sharedToRemote && busyKey == null) {
-                                                        startOtgShare(dev, if (dev.chip != null) "serial" else "usbip")
-                                                    }
-                                                },
-                                                showIcons = false,
-                                                height = 34.dp,
-                                            )
-                                            if (dev.chip != null && !sharedToRemote) {
-                                                Row(
-                                                    Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Button(
-                                                        onClick = { startOtgShare(dev, "serial") },
-                                                        enabled = busyKey == null,
-                                                        modifier = Modifier.weight(1f),
-                                                    ) {
-                                                        Icon(Icons.Outlined.Bolt, null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(5.dp))
-                                                        Text(stringResource(R.string.tunnel_otg_share_serial), maxLines = 1)
-                                                    }
-                                                    FilledTonalButton(
-                                                        onClick = { startOtgShare(dev, "usbip") },
-                                                        enabled = busyKey == null,
-                                                        modifier = Modifier.weight(1f),
-                                                    ) {
-                                                        Icon(Icons.Outlined.Usb, null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(5.dp))
-                                                        Text(stringResource(R.string.tunnel_otg_share_usbip), maxLines = 1)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        0 -> {
-                            // 双向内网端口转发
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                ANDROID_PORT_PRESETS.forEach { preset ->
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = {
-                                            dirReverse = false
-                                            targetHost = preset.host
-                                            targetPort = preset.remotePort.toString()
-                                            listenPort = preset.localPort.toString()
-                                            ruleLabel = preset.label
-                                        },
-                                        label = { Text("${preset.label} :${preset.remotePort}", fontSize = 11.5.sp) },
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = c.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.55f)),
-                            ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    YunshuSegmentedBar(
-                                        items = listOf(
-                                            YunshuSegment(stringResource(R.string.tunnel_dir_forward)),
-                                            YunshuSegment(stringResource(R.string.tunnel_dir_reverse)),
-                                        ),
-                                        selectedIndex = if (dirReverse) 1 else 0,
-                                        onSelect = { dirReverse = it == 1 },
-                                        showIcons = false,
-                                        height = 34.dp,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(
-                                            value = targetHost,
-                                            onValueChange = { targetHost = it },
-                                            label = { Text(stringResource(R.string.tunnel_target_host)) },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1.4f),
-                                        )
-                                        OutlinedTextField(
-                                            value = targetPort,
-                                            onValueChange = { targetPort = it.filter { ch -> ch.isDigit() }.take(5) },
-                                            label = { Text(stringResource(R.string.tunnel_target_port)) },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        Button(
+                                            onClick = { startOtgShare(dev, "serial") },
+                                            enabled = busyKey == null,
                                             modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(
-                                            value = listenPort,
-                                            onValueChange = { listenPort = it.filter { ch -> ch.isDigit() }.take(5) },
-                                            label = { Text(stringResource(R.string.tunnel_listen_port)) },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        OutlinedTextField(
-                                            value = ruleLabel,
-                                            onValueChange = { ruleLabel = it },
-                                            label = { Text(stringResource(R.string.tunnel_label_opt)) },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1.4f),
-                                        )
-                                    }
-                                    Button(
-                                        onClick = {
-                                            val tp = targetPort.toIntOrNull()
-                                            val lp = listenPort.toIntOrNull() ?: 0
-                                            val h = targetHost.trim().ifEmpty { "127.0.0.1" }
-                                            if (tp == null || tp !in 1..65535 || lp !in 0..65535) {
-                                                statusBanner = false to ctx.getString(R.string.tunnel_invalid_port)
-                                                return@Button
-                                            }
-                                            val ruleId = session.nextTunnelRuleId()
-                                            val lbl = ruleLabel.trim().ifEmpty { "$h:$tp" }
-                                            val ok = if (dirReverse) {
-                                                session.addReverseTunnel(ruleId, lp, h, tp, "tcp", lbl, null)
-                                            } else {
-                                                session.addForwardTunnel(ruleId, lp, h, tp, "tcp", lbl)
-                                            }
-                                            if (ok) {
-                                                ruleLabel = ""
-                                                statusBanner = true to ctx.getString(R.string.tunnel_rule_added)
-                                            } else {
-                                                statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(R.string.tunnel_add_rule))
-                                    }
-                                }
-                            }
-                        }
-
-                        else -> {
-                            // 远端电脑的串口与 USB 外设
-                            val rep = remoteReport
-                            if (rep == null) {
-                                Text(
-                                    stringResource(R.string.tunnel_scanning),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp),
-                                )
-                            } else {
-                                Text(
-                                    stringResource(R.string.tunnel_remote_serials, rep.serials.size),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (rep.serials.isEmpty()) {
-                                    Text(
-                                        stringResource(R.string.tunnel_no_serials),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.onSurfaceVariant,
-                                    )
-                                } else {
-                                    rep.serials.forEach { sp ->
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = c.surfaceContainerHigh,
-                                            border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.55f)),
                                         ) {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        sp.chip?.let { "${sp.port} · $it" } ?: sp.port,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    Text(
-                                                        sp.name,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = c.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                FilledTonalButton(
-                                                    onClick = {
-                                                        val reqId = session.shareRemoteDevice("serial", sp.port, baud)
-                                                        if (reqId > 0) {
-                                                            busyKey = "r-ser:${sp.port}"
-                                                            pendingRemoteShare = PendingRemoteShare(reqId, "serial", sp.port, sp.port)
-                                                        } else {
-                                                            statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
-                                                        }
-                                                    },
-                                                    enabled = busyKey == null,
-                                                ) {
-                                                    Text(stringResource(R.string.tunnel_map_to_phone))
-                                                }
-                                            }
+                                            Icon(Icons.Outlined.Bolt, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(stringResource(R.string.tunnel_otg_share_serial), maxLines = 1)
                                         }
-                                    }
-                                }
-
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    stringResource(R.string.tunnel_remote_usbs, rep.usbDevices.size),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (rep.usbDevices.isEmpty()) {
-                                    Text(
-                                        stringResource(R.string.tunnel_no_usbs),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.onSurfaceVariant,
-                                    )
-                                } else {
-                                    rep.usbDevices.forEach { u ->
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = c.surfaceContainerHigh,
-                                            border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.55f)),
+                                        FilledTonalButton(
+                                            onClick = { startOtgShare(dev, "usbip") },
+                                            enabled = busyKey == null,
+                                            modifier = Modifier.weight(1f),
                                         ) {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        Text(
-                                                            u.name,
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false),
-                                                        )
-                                                        Surface(
-                                                            shape = RoundedCornerShape(6.dp),
-                                                            color = c.primary.copy(alpha = 0.14f),
-                                                        ) {
-                                                            Text(
-                                                                stringResource(usbKindLabelRes(u.kind)),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = c.primary,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                    Text(
-                                                        "${u.busid} · %04X:%04X".format(u.vid, u.pid) +
-                                                            (u.serialPort?.let { " · $it" } ?: ""),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = c.onSurfaceVariant,
-                                                    )
-                                                }
-                                                if (u.serialPort != null) {
-                                                    FilledTonalButton(
-                                                        onClick = {
-                                                            val reqId = session.shareRemoteDevice("serial", u.serialPort, baud)
-                                                            if (reqId > 0) {
-                                                                busyKey = "r-ser:${u.serialPort}"
-                                                                pendingRemoteShare = PendingRemoteShare(reqId, "serial", u.serialPort, u.serialPort)
-                                                            } else {
-                                                                statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
-                                                            }
-                                                        },
-                                                        enabled = busyKey == null,
-                                                    ) {
-                                                        Text(stringResource(R.string.tunnel_map_serial_short))
-                                                    }
-                                                }
-                                            }
+                                            Icon(Icons.Outlined.Usb, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(stringResource(R.string.tunnel_otg_share_usbip), maxLines = 1)
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    // 活跃隧道与已共享设备列表（全 Tab 可见）
-                    HorizontalDivider(color = c.outlineVariant.copy(alpha = 0.45f))
+            0 -> {
+                // 双向内网端口转发
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ANDROID_PORT_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                dirReverse = false
+                                targetHost = preset.host
+                                targetPort = preset.remotePort.toString()
+                                listenPort = preset.localPort.toString()
+                                ruleLabel = preset.label
+                            },
+                            label = { Text("${preset.label} :${preset.remotePort}", fontSize = 11.5.sp) },
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        YunshuSegmentedBar(
+                            items = listOf(
+                                YunshuSegment(stringResource(R.string.tunnel_dir_forward)),
+                                YunshuSegment(stringResource(R.string.tunnel_dir_reverse)),
+                            ),
+                            selectedIndex = if (dirReverse) 1 else 0,
+                            onSelect = { dirReverse = it == 1 },
+                            showIcons = false,
+                            height = 34.dp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = targetHost,
+                                onValueChange = { targetHost = it },
+                                label = { Text(stringResource(R.string.tunnel_target_host)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f),
+                            )
+                            OutlinedTextField(
+                                value = targetPort,
+                                onValueChange = { targetPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                                label = { Text(stringResource(R.string.tunnel_target_port)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = listenPort,
+                                onValueChange = { listenPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                                label = { Text(stringResource(R.string.tunnel_listen_port)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = ruleLabel,
+                                onValueChange = { ruleLabel = it },
+                                label = { Text(stringResource(R.string.tunnel_label_opt)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f),
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val tp = targetPort.toIntOrNull()
+                                val lp = listenPort.toIntOrNull() ?: 0
+                                val h = targetHost.trim().ifEmpty { "127.0.0.1" }
+                                if (tp == null || tp !in 1..65535 || lp !in 0..65535) {
+                                    statusBanner = false to ctx.getString(R.string.tunnel_invalid_port)
+                                    return@Button
+                                }
+                                val ruleId = session.nextTunnelRuleId()
+                                val lbl = ruleLabel.trim().ifEmpty { "$h:$tp" }
+                                val ok = if (dirReverse) {
+                                    session.addReverseTunnel(ruleId, lp, h, tp, "tcp", lbl, null)
+                                } else {
+                                    session.addForwardTunnel(ruleId, lp, h, tp, "tcp", lbl)
+                                }
+                                if (ok) {
+                                    ruleLabel = ""
+                                    statusBanner = true to ctx.getString(R.string.tunnel_rule_added)
+                                } else {
+                                    statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.tunnel_add_rule))
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // 远端电脑的串口与 USB 外设
+                val rep = remoteReport
+                if (rep == null) {
                     Text(
-                        stringResource(R.string.tunnel_active_rules, rules.size),
+                        stringResource(R.string.tunnel_scanning),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.tunnel_remote_serials, rep.serials.size),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    if (rules.isEmpty()) {
+                    if (rep.serials.isEmpty()) {
                         Text(
-                            stringResource(R.string.tunnel_no_rules),
+                            stringResource(R.string.tunnel_no_serials),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.onSurfaceVariant,
                         )
                     } else {
-                        rules.forEach { r ->
-                            val isFwd = r.direction == "forward"
-                            val listenHost = if (isFwd) r.localHost.ifBlank { "127.0.0.1" } else "127.0.0.1"
-                            val listen = if (isFwd) r.localPort else r.remotePort
-                            val endpoint = "$listenHost:$listen"
-                            val rfcCmd = "esptool --port ${r.ptyPath ?: "rfc2217://$endpoint?ign_set_control"} chip_id"
-                            val usbCmd = r.busid?.let {
-                                if (listen == 3240) "usbip attach -r $listenHost -b $it"
-                                else "usbip --tcp-port $listen attach -r $listenHost -b $it"
-                            }
-                            val dotColor = when (r.state) {
-                                "active" -> Color(0xFF10B981)
-                                "error" -> c.error
-                                else -> Color(0xFFF59E0B)
-                            }
+                        rep.serials.forEach { sp ->
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = c.surfaceContainerHigh,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (r.state == "error") c.error.copy(alpha = 0.45f) else c.outlineVariant.copy(alpha = 0.55f),
-                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, cardBorder),
                             ) {
-                                Column(
+                                Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(dotColor),
-                                        )
+                                    Column(Modifier.weight(1f)) {
                                         Text(
-                                            r.label.ifBlank { endpoint },
+                                            sp.chip?.let { "${sp.port} · $it" } ?: sp.port,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            sp.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
                                         )
-                                        IconButton(
-                                            onClick = {
-                                                OtgUsbBridge.forgetAutoShareByRule(r.ruleId)
-                                                session.removeTunnel(r.ruleId)
-                                                OtgUsbBridge.stopBridge(r.ruleId)
-                                            },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                stringResource(R.string.tunnel_stop),
-                                                tint = c.error,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
                                     }
-                                    Text(
-                                        if (isFwd) {
-                                            "${r.remoteHost}:${r.remotePort} → $endpoint"
-                                        } else {
-                                            "${r.localHost}:${r.localPort} → PC $endpoint"
-                                        } + (if (r.usbipAttached == true) " · USB 已挂载" else ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = c.onSurfaceVariant,
-                                    )
-                                    r.ptyPath?.let { pty ->
-                                        TunnelCopyRow("PTY: $pty") { copyText(pty) }
-                                    }
-                                    if (r.kind == "serial" && listen > 0) {
-                                        TunnelCopyRow(rfcCmd) { copyText(rfcCmd) }
-                                    }
-                                    if (r.kind == "usbip" && r.usbipAttached != true && usbCmd != null && listen > 0) {
-                                        TunnelCopyRow(usbCmd) { copyText(usbCmd) }
-                                    }
-                                    r.error?.let { err ->
-                                        Text(err, style = MaterialTheme.typography.bodySmall, color = c.error)
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val reqId = session.shareRemoteDevice("serial", sp.port, baud)
+                                            if (reqId > 0) {
+                                                busyKey = "r-ser:${sp.port}"
+                                                pendingRemoteShare = PendingRemoteShare(reqId, "serial", sp.port, sp.port)
+                                            } else {
+                                                statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
+                                            }
+                                        },
+                                        enabled = busyKey == null,
+                                    ) {
+                                        Text(stringResource(R.string.tunnel_map_to_phone))
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.tunnel_remote_usbs, rep.usbDevices.size),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (rep.usbDevices.isEmpty()) {
+                        Text(
+                            stringResource(R.string.tunnel_no_usbs),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.onSurfaceVariant,
+                        )
+                    } else {
+                        rep.usbDevices.forEach { u ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, cardBorder),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                u.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = c.primary.copy(alpha = 0.14f),
+                                            ) {
+                                                Text(
+                                                    stringResource(usbKindLabelRes(u.kind)),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.primary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "${u.busid} · %04X:%04X".format(u.vid, u.pid) +
+                                                (u.serialPort?.let { " · $it" } ?: ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (u.serialPort != null) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                val reqId = session.shareRemoteDevice("serial", u.serialPort, baud)
+                                                if (reqId > 0) {
+                                                    busyKey = "r-ser:${u.serialPort}"
+                                                    pendingRemoteShare = PendingRemoteShare(reqId, "serial", u.serialPort, u.serialPort)
+                                                } else {
+                                                    statusBanner = false to ctx.getString(R.string.tunnel_share_failed)
+                                                }
+                                            },
+                                            enabled = busyKey == null,
+                                        ) {
+                                            Text(stringResource(R.string.tunnel_map_serial_short))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun ColumnScope.ActiveRulesContent() {
+        Text(
+            stringResource(R.string.tunnel_active_rules, rules.size),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (rules.isEmpty()) {
+            Text(
+                stringResource(R.string.tunnel_no_rules),
+                style = MaterialTheme.typography.bodySmall,
+                color = c.onSurfaceVariant,
+            )
+        } else {
+            rules.forEach { r ->
+                val isFwd = r.direction == "forward"
+                val listenHost = if (isFwd) r.localHost.ifBlank { "127.0.0.1" } else "127.0.0.1"
+                val listen = if (isFwd) r.localPort else r.remotePort
+                val endpoint = "$listenHost:$listen"
+                val rfcCmd = "esptool --port ${r.ptyPath ?: "rfc2217://$endpoint?ign_set_control"} chip_id"
+                val usbCmd = r.busid?.let {
+                    if (listen == 3240) "usbip attach -r $listenHost -b $it"
+                    else "usbip --tcp-port $listen attach -r $listenHost -b $it"
+                }
+                val dotColor = when (r.state) {
+                    "active" -> Color(0xFF10B981)
+                    "error" -> c.error
+                    else -> Color(0xFFF59E0B)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cardBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (r.state == "error") c.error.copy(alpha = 0.45f) else cardBorder,
+                    ),
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                r.label.ifBlank { endpoint },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = {
+                                    OtgUsbBridge.forgetAutoShareByRule(r.ruleId)
+                                    session.removeTunnel(r.ruleId)
+                                    OtgUsbBridge.stopBridge(r.ruleId)
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    stringResource(R.string.tunnel_stop),
+                                    tint = c.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            if (isFwd) {
+                                "${r.remoteHost}:${r.remotePort} → $endpoint"
+                            } else {
+                                "${r.localHost}:${r.localPort} → PC $endpoint"
+                            } + (if (r.usbipAttached == true) " · USB 已挂载" else ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = c.onSurfaceVariant,
+                        )
+                        r.ptyPath?.let { pty ->
+                            TunnelCopyRow("PTY: $pty", copyBg, cardBorder) { copyText(pty) }
+                        }
+                        if (r.kind == "serial" && listen > 0) {
+                            TunnelCopyRow(rfcCmd, copyBg, cardBorder) { copyText(rfcCmd) }
+                        }
+                        if (r.kind == "usbip" && r.usbipAttached != true && usbCmd != null && listen > 0) {
+                            TunnelCopyRow(usbCmd, copyBg, cardBorder) { copyText(usbCmd) }
+                        }
+                        r.error?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = c.error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (isInline) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF10B981)))
+                Text(
+                    stringResource(R.string.tunnel_connected),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF10B981),
+                )
+                Text(
+                    hostName.ifBlank { session.code },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { refreshAll() }, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        stringResource(R.string.tunnel_refresh),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            YunshuSegmentedBar(
+                items = listOf(
+                    YunshuSegment(stringResource(R.string.tunnel_tab_ports), Icons.Outlined.Router),
+                    YunshuSegment(stringResource(R.string.tunnel_tab_otg), Icons.Outlined.Usb),
+                    YunshuSegment(stringResource(R.string.tunnel_tab_remote), Icons.Outlined.Terminal),
+                ),
+                selectedIndex = activeTab,
+                onSelect = { activeTab = it },
+                showIcons = false,
+                height = 34.dp,
+            )
+            TabContent()
+            HorizontalDivider(color = hairline)
+            ActiveRulesContent()
+        }
+        return
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (isOverlay) 0.12f * panelAlpha else 0.32f))
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val compactHeight = maxHeight < 460.dp
+                val wideLandscape = maxWidth >= 640.dp
+                Surface(
+                    shape = RoundedCornerShape(if (compactHeight) 18.dp else 24.dp),
+                    color = containerBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isOverlay) Color.White.copy(alpha = 0.14f) else c.outlineVariant.copy(alpha = 0.7f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth(if (wideLandscape) 0.96f else 0.97f)
+                        .widthIn(max = if (wideLandscape) 820.dp else 600.dp)
+                        .fillMaxHeight(if (compactHeight) 0.96f else 0.88f)
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {},
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        // 顶栏
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 14.dp,
+                                    end = 6.dp,
+                                    top = if (compactHeight) 8.dp else 12.dp,
+                                    bottom = if (compactHeight) 6.dp else 10.dp,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(if (compactHeight) 32.dp else 36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Usb, null, tint = c.primary, modifier = Modifier.size(19.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        hostName.ifBlank { session.code },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF10B981)))
+                                        Text(
+                                            stringResource(R.string.tunnel_connected),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF10B981),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    stringResource(R.string.tunnel_title),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = { refreshAll() }) {
+                                Icon(Icons.Outlined.Refresh, stringResource(R.string.tunnel_refresh))
+                            }
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.Outlined.Close, stringResource(R.string.close))
+                            }
+                        }
+
+                        // 分段切换
+                        Box(Modifier.padding(horizontal = 14.dp, vertical = if (compactHeight) 2.dp else 4.dp)) {
+                            YunshuSegmentedBar(
+                                items = listOf(
+                                    YunshuSegment(stringResource(R.string.tunnel_tab_ports), Icons.Outlined.Router),
+                                    YunshuSegment(stringResource(R.string.tunnel_tab_otg), Icons.Outlined.Usb),
+                                    YunshuSegment(stringResource(R.string.tunnel_tab_remote), Icons.Outlined.Terminal),
+                                ),
+                                selectedIndex = activeTab,
+                                onSelect = { activeTab = it },
+                                showIcons = false,
+                                height = if (compactHeight) 34.dp else 38.dp,
+                            )
+                        }
+
+                        HorizontalDivider(
+                            Modifier.padding(top = if (compactHeight) 6.dp else 8.dp),
+                            color = hairline,
+                        )
+
+                        if (wideLandscape) {
+                            Row(Modifier.weight(1f).fillMaxWidth()) {
+                                Column(
+                                    Modifier
+                                        .weight(1.15f)
+                                        .fillMaxHeight()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    TabContent()
+                                }
+                                VerticalDivider(thickness = 0.75.dp, color = hairline)
+                                Column(
+                                    Modifier
+                                        .weight(0.85f)
+                                        .fillMaxHeight()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    ActiveRulesContent()
+                                }
+                            }
+                        } else {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                TabContent()
+                                HorizontalDivider(color = hairline)
+                                ActiveRulesContent()
                             }
                         }
                     }
@@ -1103,13 +1275,18 @@ fun TunnelToolsDialog(
 }
 
 @Composable
-private fun TunnelCopyRow(text: String, onCopy: () -> Unit) {
+private fun TunnelCopyRow(
+    text: String,
+    bg: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    border: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+    onCopy: () -> Unit,
+) {
     val c = MaterialTheme.colorScheme
     Surface(
         onClick = onCopy,
         shape = RoundedCornerShape(9.dp),
-        color = c.surfaceContainerLowest,
-        border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.45f)),
+        color = bg,
+        border = BorderStroke(1.dp, border),
     ) {
         Row(
             Modifier

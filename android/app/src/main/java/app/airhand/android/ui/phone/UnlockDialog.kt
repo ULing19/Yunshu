@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +43,8 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.data.UnlockMethod
 import app.airhand.android.data.UnlockVault
+import app.airhand.android.ui.SessionOverlayTheme
+import app.airhand.android.ui.sessionOverlayColor
 
 /**
  * Windows 和 Mac 锁屏解锁配置对话框（支持首页「我的设备」与会话内复用）。
@@ -60,8 +63,39 @@ fun DesktopUnlockDialog(
     initialAutoSubmit: Boolean,
     initialMethod: UnlockMethod = UnlockMethod.AUTO,
     hasSavedCredential: Boolean,
+    overlayAlpha: Float? = null,
     onDismiss: () -> Unit,
     onSaved: (hasCredential: Boolean, autoUnlock: Boolean) -> Unit = { _, _ -> },
+) {
+    if (overlayAlpha != null) {
+        SessionOverlayTheme {
+            DesktopUnlockDialogBody(
+                code, mac, deviceTitle, hostKey, initialAutoUnlock, initialAutoSubmit,
+                initialMethod, hasSavedCredential, overlayAlpha, onDismiss, onSaved,
+            )
+        }
+    } else {
+        DesktopUnlockDialogBody(
+            code, mac, deviceTitle, hostKey, initialAutoUnlock, initialAutoSubmit,
+            initialMethod, hasSavedCredential, null, onDismiss, onSaved,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopUnlockDialogBody(
+    code: String,
+    mac: Boolean,
+    deviceTitle: String,
+    hostKey: String?,
+    initialAutoUnlock: Boolean,
+    initialAutoSubmit: Boolean,
+    initialMethod: UnlockMethod,
+    hasSavedCredential: Boolean,
+    overlayAlpha: Float?,
+    onDismiss: () -> Unit,
+    onSaved: (hasCredential: Boolean, autoUnlock: Boolean) -> Unit,
 ) {
     val app = AirhandApp.instance
     var secret by remember(code, hostKey) { mutableStateOf("") }
@@ -79,6 +113,7 @@ fun DesktopUnlockDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = overlayAlpha?.let { sessionOverlayColor(it, minAlpha = 0.45f) } ?: AlertDialogDefaults.containerColor,
         title = {
             Column {
                 Text(stringResource(if (mac) R.string.mac_unlock_title else R.string.win_unlock_title))

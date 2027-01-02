@@ -897,13 +897,24 @@ internal fun DualPaneFileBrowser(
         }
     }
 
+    fun resolveDestDir(dst: PaneState): String {
+        if (dst.cwd.isNotBlank()) return dst.cwd
+        val preferred = listOf("downloads", "desktop", "documents", "home", "storage")
+        for (kind in preferred) {
+            val hit = dst.roots.firstOrNull { it.kind.equals(kind, ignoreCase = true) && it.path.isNotBlank() }?.path
+            if (hit != null) return hit
+        }
+        return dst.roots.firstOrNull { it.path.isNotBlank() }?.path.orEmpty()
+    }
+
     fun enqueueSingle(fromSide: Int, entry: RemoteFsEntry) {
         val src = if (fromSide == 0) leftState else rightState
         val dst = if (fromSide == 0) rightState else leftState
         val dstSide = if (fromSide == 0) 1 else 0
         val srcBridge = src.bridge ?: return
         val dstBridge = dst.bridge ?: return
-        if (dst.cwd.isBlank()) {
+        val destDir = resolveDestDir(dst)
+        if (destDir.isBlank()) {
             Toast.makeText(ctx, R.string.dp_need_dest_path, Toast.LENGTH_SHORT).show()
             return
         }
@@ -918,7 +929,7 @@ internal fun DualPaneFileBrowser(
                 srcSep = srcBridge.sep,
                 dstId = dstBridge.id,
                 dstLabel = dstBridge.label,
-                dstPath = joinPath(dst.cwd, entry.name, dstBridge.sep),
+                dstPath = joinPath(destDir, entry.name, dstBridge.sep),
                 dstSep = dstBridge.sep,
                 totalBytes = entry.size,
                 targetSide = dstSide,
@@ -933,7 +944,8 @@ internal fun DualPaneFileBrowser(
         val dstSide = if (fromSide == 0) 1 else 0
         val srcBridge = src.bridge ?: return
         val dstBridge = dst.bridge ?: return
-        if (dst.cwd.isBlank()) {
+        val destDir = resolveDestDir(dst)
+        if (destDir.isBlank()) {
             Toast.makeText(ctx, R.string.dp_need_dest_path, Toast.LENGTH_SHORT).show()
             return
         }
@@ -949,7 +961,7 @@ internal fun DualPaneFileBrowser(
                 srcSep = srcBridge.sep,
                 dstId = dstBridge.id,
                 dstLabel = dstBridge.label,
-                dstPath = joinPath(dst.cwd, e.name, dstBridge.sep),
+                dstPath = joinPath(destDir, e.name, dstBridge.sep),
                 dstSep = dstBridge.sep,
                 totalBytes = e.size,
                 targetSide = dstSide,
@@ -1129,7 +1141,7 @@ internal fun DualPaneFileBrowser(
                     onPreview = { e -> leftState.bridge?.let { b -> openBridgePreview(0, b, e) } },
                     onSendOne = { e -> enqueueSingle(0, e) },
                     onSendSelected = { enqueueFrom(0) },
-                    canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
+                    canSend = leftState.bridge != null && rightState.bridge != null && resolveDestDir(rightState).isNotBlank(),
                     modifier = Modifier.weight(1f).height(paneHeight),
                 )
                 IconButton(
@@ -1173,7 +1185,7 @@ internal fun DualPaneFileBrowser(
                     onPreview = { e -> rightState.bridge?.let { b -> openBridgePreview(1, b, e) } },
                     onSendOne = { e -> enqueueSingle(1, e) },
                     onSendSelected = { enqueueFrom(1) },
-                    canSend = leftState.bridge != null && rightState.bridge != null && leftState.cwd.isNotBlank(),
+                    canSend = leftState.bridge != null && rightState.bridge != null && resolveDestDir(leftState).isNotBlank(),
                     modifier = Modifier.weight(1f).height(paneHeight),
                 )
             }
@@ -1220,7 +1232,7 @@ internal fun DualPaneFileBrowser(
                     onPreview = { e -> leftState.bridge?.let { b -> openBridgePreview(0, b, e) } },
                     onSendOne = { e -> enqueueSingle(0, e) },
                     onSendSelected = { enqueueFrom(0) },
-                    canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
+                    canSend = leftState.bridge != null && rightState.bridge != null && resolveDestDir(rightState).isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(paneHeight),
                 )
             } else {
@@ -1255,7 +1267,7 @@ internal fun DualPaneFileBrowser(
                     onPreview = { e -> rightState.bridge?.let { b -> openBridgePreview(1, b, e) } },
                     onSendOne = { e -> enqueueSingle(1, e) },
                     onSendSelected = { enqueueFrom(1) },
-                    canSend = leftState.bridge != null && rightState.bridge != null && leftState.cwd.isNotBlank(),
+                    canSend = leftState.bridge != null && rightState.bridge != null && resolveDestDir(leftState).isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(paneHeight),
                 )
             }

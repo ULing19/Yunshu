@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
+import { closeTab, openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { clearDevicePreviews, useDevicePreview } from "../lib/devicePreview";
@@ -32,9 +32,11 @@ import { DeviceArtwork, inferDeviceKind } from "./DeviceArtwork";
 import { IosScreenShare } from "./IosScreenShare";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
 import { RemoteTunnelModal } from "./RemoteTunnelModal";
+import { RemoteTerminalModal } from "./RemoteTerminalModal";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 import { useSshStore } from "../lib/sshClient";
 import {
+  IconArrowRight,
   IconAssist,
   IconBolt,
   IconChevron,
@@ -44,8 +46,10 @@ import {
   IconDrop,
   IconDualPane,
   IconEye,
+  IconFolder,
   IconGrid,
   IconMonitor,
+  IconMore,
   IconPlug,
   IconPopOut,
   IconQr,
@@ -55,6 +59,7 @@ import {
   IconSettings,
   IconSliders,
   IconStar,
+  IconTerminal,
   IconTransfer,
   IconUserCircle,
 } from "./Icons";
@@ -135,20 +140,11 @@ export function DesktopWorkspace() {
   const totalDevicesCount = devices.length + waitingCount + (web ? 0 : sshHostsCount);
 
   const hasDrop = !web && !!api.scandrop;
-  const hasHost = !web && !!tray && (tray.showsHost || tray.serviceMode);
-  const hasServer = !!app && !app.addressesLocked;
-  const accountMode = !!(app?.authRequired || account?.enabled);
-  const hasSync = !web && !!(api.webdav || accountMode || (!app?.addressesLocked && api.shareConfig));
-  const settingsSection = useStore((s) => s.settingsSection);
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
 
-  useEffect(() => {
-    if (navPage === "settings") setSettingsTreeOpen(true);
-  }, [navPage]);
   const [sidebarMode, setSidebarModeState] = useState<SidebarMode>(loadSidebarMode);
   const [myDevicesOpen, setMyDevicesOpen] = useState(true);
   const [remoteAssistOpen, setRemoteAssistOpen] = useState(true);
-  const [settingsTreeOpen, setSettingsTreeOpen] = useState(() => navPage === "settings");
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [selectedDeviceCode, setSelectedDeviceCode] = useState<string | null>(null);
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(loadPinnedKeys);
@@ -428,79 +424,23 @@ export function DesktopWorkspace() {
                 {dropOfferBadge && <span className="st-nav-dot" />}
               </button>
             )}
+          </div>
+        )}
 
-            <div className="uu-tree-group">
-              <button
-                type="button"
-                className={`uu-tree-header ${activePage === "settings" && !settingsTreeOpen ? "is-active-collapsed" : ""}`}
-                aria-expanded={settingsTreeOpen}
-                onClick={() => setSettingsTreeOpen((v) => !v)}
-              >
-                <span className="uu-tree-header-label">
-                  <IconSettings size={15} />
-                  <span>{t("settings.title")}</span>
-                </span>
-                {hasUpdateBadge && <span className="st-nav-dot" />}
-                <span className={`uu-tree-chev ${settingsTreeOpen ? "" : "collapsed"}`}>
-                  <IconChevron size={13} />
-                </span>
-              </button>
-              {settingsTreeOpen && (
-                <div className="uu-tree-list">
-                  <button
-                    type="button"
-                    className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "general" ? "active" : ""}`}
-                    onClick={() => {
-                      setSelectedDeviceCode(null);
-                      store.openSettings("general");
-                    }}
-                  >
-                    <IconSliders size={14} />
-                    <span className="uu-tree-item-name">{t("settings.tab.general")}</span>
-                    {hasUpdateBadge && <span className="st-nav-dot" />}
-                  </button>
-                  {hasHost && (
-                    <button
-                      type="button"
-                      className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "host" ? "active" : ""}`}
-                      onClick={() => {
-                        setSelectedDeviceCode(null);
-                        store.openSettings("host");
-                      }}
-                    >
-                      <IconMonitor size={14} />
-                      <span className="uu-tree-item-name">{t("settings.tab.host")}</span>
-                    </button>
-                  )}
-                  {hasServer && (
-                    <button
-                      type="button"
-                      className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "server" ? "active" : ""}`}
-                      onClick={() => {
-                        setSelectedDeviceCode(null);
-                        store.openSettings("server");
-                      }}
-                    >
-                      <IconServer size={14} />
-                      <span className="uu-tree-item-name">{t("settings.tab.server")}</span>
-                    </button>
-                  )}
-                  {hasSync && (
-                    <button
-                      type="button"
-                      className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "sync" ? "active" : ""}`}
-                      onClick={() => {
-                        setSelectedDeviceCode(null);
-                        store.openSettings("sync");
-                      }}
-                    >
-                      {accountMode ? <IconUserCircle size={14} /> : <IconCloud size={14} />}
-                      <span className="uu-tree-item-name">{accountMode ? t("settings.tab.account") : t("settings.tab.sync")}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+        {!IOS && sidebarMode === "expanded" && (
+          <div className="uu-sidebar-settings-foot">
+            <button
+              type="button"
+              className={`uu-tree-item is-root uu-sidebar-settings-btn ${activePage === "settings" ? "active" : ""}`}
+              onClick={() => {
+                setSelectedDeviceCode(null);
+                store.setNavPage("settings");
+              }}
+            >
+              <IconSettings size={15} />
+              <span className="uu-tree-item-name">{t("uu.settingsNav")}</span>
+              {hasUpdateBadge && <span className="st-nav-dot" />}
+            </button>
           </div>
         )}
 
@@ -585,6 +525,7 @@ export function DesktopWorkspace() {
             selectedDevice={selectedDevice}
             pinned={selectedDevice ? pinnedSet.has(`dev:${selectedDevice.code}`) : false}
             onClearSelected={() => setSelectedDeviceCode(null)}
+            onSelectDevice={(code) => setSelectedDeviceCode(code)}
             onTogglePin={(code) => togglePinnedKey(`dev:${code}`)}
           />
         )}
@@ -819,6 +760,8 @@ function DeviceHeroView({
   device,
   pinned,
   disabled,
+  showBack = false,
+  leadingAction,
   onBack,
   onTogglePin,
   onOpen,
@@ -829,6 +772,8 @@ function DeviceHeroView({
   device: SavedDevice;
   pinned: boolean;
   disabled: boolean;
+  showBack?: boolean;
+  leadingAction?: ReactNode;
   onBack: () => void;
   onTogglePin: () => void;
   onOpen: () => void;
@@ -838,9 +783,13 @@ function DeviceHeroView({
 }) {
   const t = useT();
   const preview = useDevicePreview(device);
+  const activeSession = useStore((s) => s.sessions.find((x) => x.code === device.code) ?? null);
   const [tunnelTarget, setTunnelTarget] = useState<RemoteTarget | null>(null);
+  const [terminalTarget, setTerminalTarget] = useState<RemoteTarget | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const kind = inferDeviceKind(device.os, deviceTitle(device));
-  const isIosDevice = (device.os ?? "").toLowerCase().includes("ios") || (device.os ?? "").toLowerCase().includes("iphone") || (device.os ?? "").toLowerCase().includes("ipad");
+  const osLow = (device.os ?? "").toLowerCase();
+  const isIosDevice = osLow.includes("ios") || osLow.includes("iphone") || osLow.includes("ipad");
   const statusLabel =
     preview.status === "online"
       ? t("uu.heroStatusOnline")
@@ -853,76 +802,209 @@ function DeviceHeroView({
       : preview.status === "locked"
         ? "connecting"
         : "closed";
+  const lastSeenText = device.lastUsed ? relativeTime(device.lastUsed, Date.now(), getLang()) : "—";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement)?.closest(".uu-hero-more-wrap")) setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDocClick);
+    return () => window.removeEventListener("mousedown", onDocClick);
+  }, [menuOpen]);
 
   return (
     <section className="uu-hero">
-      <div className="uu-hero-top">
-        <button type="button" className="uu-hero-back" onClick={onBack}>
-          <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M19 12H5" />
-            <path d="m12 19-7-7 7-7" />
-          </svg>
-          <span>{t("uu.backToAll")}</span>
-        </button>
-        <button
-          type="button"
-          className={`chip-btn ${pinned ? "accent" : ""}`}
-          onClick={onTogglePin}
-        >
-          <IconStar size={13} filled={pinned} />
-          <span>{t(pinned ? "uu.favoriteRemove" : "uu.favoriteAdd")}</span>
-        </button>
+      <div className="uu-hero-head">
+        {leadingAction}
+        {showBack && (
+          <button
+            type="button"
+            className="uu-hero-back-icon"
+            aria-label={t("uu.backToAll")}
+            onClick={onBack}
+          >
+            <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+        )}
+        <span className="uu-hero-pill">
+          <span className={`dot ${dotClass}`} />
+          <span>{statusLabel}</span>
+        </span>
+        <h1 className="uu-hero-name">{deviceTitle(device)}</h1>
+        <div className="uu-hero-more-wrap">
+          <button
+            type="button"
+            className="uu-hero-more-btn"
+            aria-label={t("devices.more")}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <IconMore size={18} />
+          </button>
+          {menuOpen && (
+            <div className="uu-hero-menu" role="menu">
+              <button
+                type="button"
+                className="uu-hero-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onTogglePin();
+                }}
+              >
+                <IconStar size={14} filled={pinned} />
+                <span>{t(pinned ? "uu.favoriteRemove" : "uu.favoriteAdd")}</span>
+              </button>
+              <button
+                type="button"
+                className="uu-hero-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onShare();
+                }}
+              >
+                <IconQr size={14} />
+                <span>{t("uu.heroShareQr")}</span>
+              </button>
+              <button
+                type="button"
+                className="uu-hero-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onBack();
+                }}
+              >
+                <IconGrid size={14} />
+                <span>{t("uu.backToAll")}</span>
+              </button>
+              <div className="uu-hero-menu-sep" />
+              <div className="uu-hero-menu-meta">
+                <span>{t("uu.heroPlatform")}</span>
+                <span>{device.os || "—"}</span>
+              </div>
+              <div className="uu-hero-menu-meta">
+                <span>{t("uu.heroLastSeen")}</span>
+                <span>{lastSeenText}</span>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      <div className="uu-hero-grid">
-        <div className="uu-hero-preview">
+      {activeSession && (
+        <div className="uu-hero-live-banner">
+          <div className="uu-hero-live-left">
+            <span className="uu-hero-live-badge">
+              <span className="dot live" />
+              <span>{t("uu.heroControlledBadge")}</span>
+            </span>
+            <span className="uu-hero-live-text">{t("uu.heroControlling")}</span>
+          </div>
+          <div className="uu-hero-live-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => store.setView(activeSession.id)}
+            >
+              {t("uu.heroReturnSession")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => closeTab(activeSession.id)}
+            >
+              {t("uu.heroDisconnect")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="uu-hero-card">
+        <div
+          className={`uu-hero-stage ${disabled ? "is-disabled" : ""}`}
+          role="button"
+          tabIndex={disabled ? -1 : 0}
+          aria-label={t("uu.heroEnter")}
+          onClick={() => {
+            if (!disabled) onOpen();
+          }}
+          onKeyDown={(e) => {
+            if (!disabled && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              onOpen();
+            }
+          }}
+        >
           {preview.imageUrl ? (
             <img src={preview.imageUrl} alt={deviceTitle(device)} />
           ) : (
             <DeviceArtwork kind={kind} live={preview.status === "online"} />
           )}
-          <span className="uu-hero-status-badge">
-            <span className={`dot ${dotClass}`} />
-            <span>{statusLabel}</span>
-          </span>
+          <button
+            type="button"
+            className="uu-hero-enter-pill"
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen();
+            }}
+          >
+            <span>{t("uu.heroEnter")}</span>
+            <IconArrowRight size={15} />
+          </button>
         </div>
 
-        <div className="uu-hero-panel">
-          <div className="uu-hero-title-row">
-            <h2 className="uu-hero-title">{deviceTitle(device)}</h2>
-          </div>
+        <div className="uu-hero-toolbar">
+          <button type="button" className="uu-hero-tool" onClick={onDrop}>
+            <IconFolder size={15} />
+            <span>{t("uu.heroFileTransfer")}</span>
+          </button>
+          <button type="button" className="uu-hero-tool" disabled={disabled} onClick={onViewOnly}>
+            <IconEye size={15} />
+            <span>{t("uu.heroWatchMode")}</span>
+          </button>
+          {!isIosDevice && (
+            <button
+              type="button"
+              className="uu-hero-tool"
+              disabled={disabled}
+              onClick={() => setTerminalTarget(targetFromDevice(device))}
+            >
+              <IconTerminal size={15} />
+              <span>{t("uu.heroTerminal")}</span>
+            </button>
+          )}
+          {!isIosDevice && (
+            <button
+              type="button"
+              className="uu-hero-tool"
+              disabled={disabled}
+              onClick={() => setTunnelTarget(targetFromDevice(device))}
+            >
+              <IconPlug size={15} />
+              <span>{t("tunnel.shortTitle")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="uu-hero-tool is-icon-only"
+            title={t("uu.heroShareQr")}
+            aria-label={t("uu.heroShareQr")}
+            onClick={onShare}
+          >
+            <IconGrid size={16} />
+          </button>
+        </div>
+      </div>
 
-          <div className="uu-hero-actions">
-            <button type="button" className="btn btn-primary uu-hero-primary" disabled={disabled} onClick={onOpen}>
-              <IconBolt size={15} />
-              <span>{t("uu.heroEnter")}</span>
-            </button>
-            <button type="button" className="btn btn-sm" disabled={disabled} onClick={onViewOnly}>
-              <IconEye size={14} />
-              <span>{t("uu.heroViewOnly")}</span>
-            </button>
-            <button type="button" className="btn btn-sm" onClick={onDrop}>
-              <IconDrop size={14} />
-              <span>{t("uu.heroDrop")}</span>
-            </button>
-            {!isIosDevice && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ gridColumn: "span 2" }}
-                disabled={disabled}
-                onClick={() => setTunnelTarget(targetFromDevice(device))}
-              >
-                <IconPlug size={14} />
-                <span>{t("tunnel.shortTitle")}</span>
-              </button>
-            )}
-            <button type="button" className="btn btn-sm" style={{ gridColumn: "span 2" }} onClick={onShare}>
-              <IconQr size={14} />
-              <span>{t("uu.heroShareQr")}</span>
-            </button>
-          </div>
-
+      <div className="uu-hero-foot">
+        <h3 className="uu-hero-foot-title">{t("uu.heroDeviceInfo")}</h3>
+        <div className="uu-hero-foot-card">
           <div className="uu-hero-meta">
             <div className="uu-hero-kv">
               <span className="uu-hero-k">{t("uu.heroPlatform")}</span>
@@ -930,13 +1012,19 @@ function DeviceHeroView({
             </div>
             <div className="uu-hero-kv">
               <span className="uu-hero-k">{t("uu.heroLastSeen")}</span>
-              <span className="uu-hero-v">{device.lastUsed ? relativeTime(device.lastUsed, Date.now(), getLang()) : "—"}</span>
+              <span className="uu-hero-v">{lastSeenText}</span>
             </div>
           </div>
-
           <p className="uu-hero-hint">{t("uu.heroHint")}</p>
         </div>
       </div>
+
+      {terminalTarget && (
+        <RemoteTerminalModal
+          target={terminalTarget}
+          onClose={() => setTerminalTarget(null)}
+        />
+      )}
       {tunnelTarget && (
         <RemoteTunnelModal
           target={tunnelTarget}
@@ -953,6 +1041,7 @@ function DevicesPage({
   selectedDevice = null,
   pinned = false,
   onClearSelected,
+  onSelectDevice,
   onTogglePin,
 }: {
   leadingAction?: ReactNode;
@@ -960,6 +1049,7 @@ function DevicesPage({
   selectedDevice?: SavedDevice | null;
   pinned?: boolean;
   onClearSelected?: () => void;
+  onSelectDevice?: (code: string) => void;
   onTogglePin?: (code: string) => void;
 }) {
   const t = useT();
@@ -996,6 +1086,26 @@ function DevicesPage({
   };
 
   if (IOS) {
+    if (selectedDevice) {
+      return (
+        <div className="ws-page">
+          <div className="ws-page-inner">
+            <DeviceHeroView
+              device={selectedDevice}
+              pinned={pinned}
+              disabled={busy}
+              showBack
+              onBack={() => onClearSelected?.()}
+              onTogglePin={() => onTogglePin?.(selectedDevice.code)}
+              onOpen={() => openDevice(selectedDevice)}
+              onViewOnly={() => openDeviceViewOnly(selectedDevice)}
+              onDrop={() => store.setNavPage("drop")}
+              onShare={() => shareDevice(selectedDevice)}
+            />
+          </div>
+        </div>
+      );
+    }
     return (
       <PageShell
         title={t("nav.devices")}
@@ -1029,46 +1139,52 @@ function DevicesPage({
           </div>
         }
       >
-        <MyDevices onOpen={openDevice} onViewOnly={openDeviceViewOnly} onShare={shareDevice} disabled={busy} />
+        <MyDevices
+          onOpen={openDevice}
+          onSelect={(d) => onSelectDevice?.(d.code)}
+          onViewOnly={openDeviceViewOnly}
+          onShare={shareDevice}
+          disabled={busy}
+        />
       </PageShell>
+    );
+  }
+
+  if (selectedDevice) {
+    return (
+      <div className="ws-page">
+        <div className="ws-page-inner">
+          <DeviceHeroView
+            device={selectedDevice}
+            pinned={pinned}
+            disabled={busy}
+            leadingAction={leadingAction}
+            onBack={() => onClearSelected?.()}
+            onTogglePin={() => onTogglePin?.(selectedDevice.code)}
+            onOpen={() => openDevice(selectedDevice)}
+            onViewOnly={() => openDeviceViewOnly(selectedDevice)}
+            onDrop={() => store.setNavPage("drop")}
+            onShare={() => shareDevice(selectedDevice)}
+          />
+        </div>
+      </div>
     );
   }
 
   return (
     <PageShell
-      title={selectedDevice ? deviceTitle(selectedDevice) : onlyPinned ? t("uu.favorites") : t("nav.devices")}
+      title={onlyPinned ? t("uu.favorites") : t("nav.devices")}
       leadingAction={leadingAction}
-      actions={
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
-          <IconBolt size={14} />
-          <span>{t("nav.remote")}</span>
-        </button>
-      }
     >
-      {selectedDevice ? (
-        <DeviceHeroView
-          device={selectedDevice}
-          pinned={pinned}
-          disabled={busy}
-          onBack={() => onClearSelected?.()}
-          onTogglePin={() => onTogglePin?.(selectedDevice.code)}
-          onOpen={() => openDevice(selectedDevice)}
-          onViewOnly={() => openDeviceViewOnly(selectedDevice)}
-          onDrop={() => store.setNavPage("drop")}
-          onShare={() => shareDevice(selectedDevice)}
-        />
-      ) : (
-        <>
-          <ThisPcHeroStrip />
-          <MyDevices
-            onOpen={openDevice}
-            onViewOnly={openDeviceViewOnly}
-            onShare={shareDevice}
-            disabled={busy}
-            onlyPinned={onlyPinned}
-          />
-        </>
-      )}
+      <ThisPcHeroStrip />
+      <MyDevices
+        onOpen={openDevice}
+        onSelect={(d) => onSelectDevice?.(d.code)}
+        onViewOnly={openDeviceViewOnly}
+        onShare={shareDevice}
+        disabled={busy}
+        onlyPinned={onlyPinned}
+      />
     </PageShell>
   );
 }

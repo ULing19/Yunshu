@@ -777,7 +777,10 @@ class RemoteSession(
         _phase.value = Phase.Live
         // Layout or rotation can arrive after the handshake but before Hello.
         scope.launch {
-            if (adaptiveResolution.value && !viewOnly) sendDisplayPreference()
+            if (!viewOnly && !monitorMode) {
+                adaptiveResolution.value = app.settings.value.adaptiveResolution
+                if (adaptiveResolution.value) sendDisplayPreference()
+            }
             scheduleExtendResize()
         }
         // The initial lockState follows Hello, or may already have arrived.
@@ -1768,10 +1771,11 @@ class RemoteSession(
 
     private fun sendDisplayPreference() {
         if (viewOnly || monitorMode || _phase.value != Phase.Live || sid < 0 || closed) return
+        val liveViewport = windowPixels.value
         val pref = lastDisplayPref
         val dm = app.resources.displayMetrics
-        val w = pref?.get(0)?.takeIf { it > 0 } ?: dm.widthPixels
-        val h = pref?.get(1)?.takeIf { it > 0 } ?: dm.heightPixels
+        val w = liveViewport?.first?.takeIf { it > 0 } ?: pref?.get(0)?.takeIf { it > 0 } ?: dm.widthPixels
+        val h = liveViewport?.second?.takeIf { it > 0 } ?: pref?.get(1)?.takeIf { it > 0 } ?: dm.heightPixels
         val dpi = pref?.get(2)?.takeIf { it > 0 } ?: dm.densityDpi
         val hz = pref?.get(3)?.takeIf { it > 0 } ?: quality.value.fps.coerceIn(30, VirtualDisplaySpec.MAX_HZ)
         command { Commands.displayPref(it, w, h, dpi, hz, adaptiveResolution.value) }
@@ -2165,6 +2169,13 @@ class RemoteSession(
         } else {
             decoder.requestResumeKeyframe()
             if (audioOn.value) scheduleAudio()
+            if (!viewOnly && !monitorMode) {
+                val desired = app.settings.value.adaptiveResolution
+                if (desired != adaptiveResolution.value) {
+                    adaptiveResolution.value = desired
+                    sendDisplayPreference()
+                }
+            }
         }
     }
 

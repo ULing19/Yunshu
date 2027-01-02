@@ -145,7 +145,7 @@ interface PreviewState {
   side: "left" | "right";
   adapter: FsAdapter;
   entry: FsEntry;
-  kind: Exclude<PreviewKind, null>;
+  kind: Exclude<PreviewKind, null> | "unsupported";
   loading: boolean;
   text?: string;
   truncated?: boolean;
@@ -475,7 +475,7 @@ function PaneView({
 }) {
   const t = useT();
   const [filter, setFilter] = useState("");
-  const [batchMode, setBatchMode] = useState(!IOS);
+  const [batchMode, setBatchMode] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(cwd);
@@ -822,7 +822,7 @@ function PaneView({
             className={`dp2-toggle-pill ${batchMode ? "active" : ""}`}
             aria-pressed={batchMode}
             title={t(batchMode ? "dp.batchDone" : "dp.batchSelect")}
-            disabled={!adapter || isRoot}
+            disabled={!adapter}
             onClick={() => {
               setBatchMode((v) => {
                 if (v) onChangeSelected(new Set());
@@ -1047,11 +1047,8 @@ function PaneView({
                           toggleOne(entry, idx, e.shiftKey);
                         } else if (entry.isDir) {
                           navigateWithHistory(entry.path);
-                        } else if (detectPreviewKind(entry.name)) {
-                          onPreview(entry);
                         } else {
-                          setPropsCopied(false);
-                          setPropsTarget({ entry, kind });
+                          onPreview(entry);
                         }
                       }}
                       onContextMenu={(e) => {
@@ -1112,6 +1109,19 @@ function PaneView({
                                 }}
                               >
                                 <IconEye size={11} />
+                              </button>
+                            )}
+                            {!isRoot && !entry.isDir && !detectPreviewKind(entry.name) && selectedId === "local" && api.kind === "desktop" && (
+                              <button
+                                type="button"
+                                className="dp2-mini-op"
+                                title={t("dp.ctxOpen")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void invoke("scandrop_open_file", { path: entry.path });
+                                }}
+                              >
+                                <IconExternal size={11} />
                               </button>
                             )}
                             <button
@@ -1178,13 +1188,17 @@ function PaneView({
               ? t("dp.selectedCount", { count: selectedPaths.size })
               : t("explorer.count", { count: rows.length })}
           </span>
-          {batchMode && selectableEntries.length > 0 && (
+          {selectableEntries.length > 0 && (
             <button
               type="button"
               className="dp2-q-link"
               onClick={() => {
-                if (allChecked) onChangeSelected(new Set());
-                else onChangeSelected(new Set(selectableEntries.map((e) => e.path)));
+                if (allChecked) {
+                  onChangeSelected(new Set());
+                } else {
+                  setBatchMode(true);
+                  onChangeSelected(new Set(selectableEntries.map((e) => e.path)));
+                }
               }}
             >
               {t(allChecked ? "dp.clearSelection" : "dp.selectAll")}
@@ -1426,15 +1440,15 @@ function PaneView({
       )}
 
       {propsTarget && createPortal(
-        <div className="modal-backdrop" style={{ zIndex: 1300 }} onPointerDown={(e) => e.target === e.currentTarget && setPropsTarget(null)}>
-          <div className="modal confirm-modal" style={{ maxWidth: 420 }}>
-            <div className="modal-head">
+        <div className="dp2-props-layer" onPointerDown={(e) => e.target === e.currentTarget && setPropsTarget(null)}>
+          <div className="dp2-props-panel" role="dialog" aria-modal="false" aria-label={t("dp.propsTitle")}>
+            <div className="dp2-props-head">
               <strong>{t("dp.propsTitle")}</strong>
-              <button type="button" className="icon-btn" onClick={() => setPropsTarget(null)}>
+              <button type="button" className="icon-btn" aria-label={t("dp.cancel")} onClick={() => setPropsTarget(null)}>
                 <IconClose size={14} />
               </button>
             </div>
-            <div className="modal-body">
+            <div className="dp2-props-body">
               <div className="dp2-props-grid">
                 <div className="dp2-props-row">
                   <span className="dp2-props-lbl">{t("dp.propsName")}</span>
@@ -1475,7 +1489,7 @@ function PaneView({
                 </div>
               </div>
             </div>
-            <div className="modal-foot">
+            <div className="dp2-props-foot">
               <button
                 type="button"
                 className="btn btn-sm"
@@ -2329,7 +2343,18 @@ export function DualPaneFileTransfer({
   }, [preview, closePreview]);
   const openPreview = async (side: "left" | "right", adapter: FsAdapter, entry: FsEntry) => {
     const kind = detectPreviewKind(entry.name);
-    if (!kind) return;
+    if (!kind) {
+      if (adapter.id === "local" && api.kind === "desktop") {
+        void invoke("scandrop_open_file", { path: entry.path });
+        return;
+      }
+      setPreviewZoomed(false);
+      setPreview((cur) => {
+        if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
+        return { side, adapter, entry, kind: "unsupported", loading: false };
+      });
+      return;
+    }
     setPreviewZoomed(false);
     setPreview((cur) => {
       if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
@@ -2345,8 +2370,9 @@ export function DualPaneFileTransfer({
       let offset = 0;
       let total = entry.size;
       let truncated = false;
+      const chunkCap = adapter.chunkSize || FS_CHUNK_SIZE;
       while (true) {
-        const want = Math.min(FS_CHUNK_SIZE, limit - offset);
+        const want = Math.min(chunkCap, limit - offset);
         if (want <= 0) {
           truncated = offset < total;
           break;
@@ -2994,6 +3020,20 @@ export function DualPaneFileTransfer({
               )}
               {!preview.loading && !preview.error && preview.kind === "video" && preview.blobUrl && (
                 <video controls src={preview.blobUrl} style={{ maxWidth: "100%", maxHeight: "calc(100vh - 152px)", borderRadius: 8 }} />
+              )}
+              {!preview.loading && !preview.error && preview.kind === "unsupported" && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "28px 16px", textAlign: "center" }}>
+                  <FileTypeIcon kind={inferFileIconKind(preview.entry.name, false, false)} size={42} />
+                  <strong style={{ fontSize: 15, wordBreak: "break-all" }}>{preview.entry.name}</strong>
+                  <span className="muted small mono">
+                    {fmtBytes(preview.entry.size)}
+                    {preview.entry.mtime ? ` · ${fmtTime(preview.entry.mtime)}` : ""}
+                  </span>
+                  <span className="muted small mono" style={{ maxWidth: 460, wordBreak: "break-all" }}>
+                    {preview.entry.path}
+                  </span>
+                  <span className="muted small">{t("dp.previewUnsupported")}</span>
+                </div>
               )}
             </div>
           </div>

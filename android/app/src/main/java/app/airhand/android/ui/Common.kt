@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhoneIphone
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -61,7 +62,9 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +110,50 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
+
+val SessionOverlayBase = Color(0xFF14161B)
+
+private val sessionOverlayDarkScheme = darkColorScheme(
+    primary = Color(0xFF00DFC4),
+    onPrimary = Color(0xFF03211D),
+    primaryContainer = Color(0xFF0D3332),
+    onPrimaryContainer = Color(0xFFA8FFF2),
+    secondary = Color(0xFF009CE6),
+    onSecondary = Color(0xFF032333),
+    background = Color(0xFF14161B),
+    onBackground = Color(0xFFF2F5F8),
+    surface = Color(0xFF14161B),
+    onSurface = Color(0xFFF2F5F8),
+    surfaceVariant = Color(0xFF282B33),
+    onSurfaceVariant = Color(0xFFB0B7C3),
+    surfaceContainerLowest = Color(0xFF111318),
+    surfaceContainerLow = Color(0xFF181B22),
+    surfaceContainer = Color(0xFF1E2027),
+    surfaceContainerHigh = Color(0xFF282B33),
+    surfaceContainerHighest = Color(0xFF323640),
+    outline = Color(0xFF525661),
+    outlineVariant = Color(0xFF3A3D45),
+    error = Color(0xFFFF5C6E),
+    onError = Color.White,
+    errorContainer = Color(0xFF471C26),
+    onErrorContainer = Color(0xFFFFDDE2),
+)
+
+fun sessionOverlayColor(opacity: Float, minAlpha: Float = 0.30f, maxAlpha: Float = 0.96f): Color =
+    SessionOverlayBase.copy(alpha = opacity.coerceIn(minAlpha, maxAlpha))
+
+fun sessionOverlayCardColor(isOverlay: Boolean, fallback: Color): Color =
+    if (isOverlay) Color.White.copy(alpha = 0.07f) else fallback
+
+fun sessionOverlayBorderColor(isOverlay: Boolean, fallback: Color): Color =
+    if (isOverlay) Color.White.copy(alpha = 0.12f) else fallback
+
+@Composable
+fun SessionOverlayTheme(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalAirhandDark provides true) {
+        MaterialTheme(colorScheme = sessionOverlayDarkScheme, content = content)
+    }
+}
 
 /** 应用图标 */
 @Composable
@@ -712,6 +759,7 @@ fun EditTextDialog(
     validate: (String) -> String? = { null },
     singleLine: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    containerColor: Color? = null,
 ) {
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val error = validate(text.text)
@@ -719,6 +767,7 @@ fun EditTextDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(26.dp),
+        containerColor = containerColor ?: AlertDialogDefaults.containerColor,
         title = { Text(title) },
         text = {
             Column {
@@ -763,10 +812,12 @@ fun ConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     destructive: Boolean = false,
+    containerColor: Color? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(26.dp),
+        containerColor = containerColor ?: AlertDialogDefaults.containerColor,
         title = { Text(title) },
         text = { Text(text) },
         confirmButton = {

@@ -96,8 +96,11 @@ import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.GameTemplate
 import app.airhand.android.data.KeyMode
+import app.airhand.android.data.Settings
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.SessionOverlayTheme
+import app.airhand.android.ui.sessionOverlayColor
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
 import kotlin.math.ln
@@ -189,31 +192,40 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
         }
     }
 
+    val dialogOpacity = AirhandApp.instance.settings.flow.collectAsState().value
+        .floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+
     renaming?.let { l ->
-        EditTextDialog(
-            title = stringResource(R.string.game_rename),
-            initial = l.name,
-            label = stringResource(R.string.game_layout_name),
-            validate = { if (it.isBlank()) "" else null },
-            onDismiss = { renaming = null },
-            onSave = {
-                games.rename(l.id, it)
-                renaming = null
-            },
-        )
+        SessionOverlayTheme {
+            EditTextDialog(
+                title = stringResource(R.string.game_rename),
+                initial = l.name,
+                label = stringResource(R.string.game_layout_name),
+                validate = { if (it.isBlank()) "" else null },
+                containerColor = sessionOverlayColor(dialogOpacity, minAlpha = 0.45f),
+                onDismiss = { renaming = null },
+                onSave = {
+                    games.rename(l.id, it)
+                    renaming = null
+                },
+            )
+        }
     }
     deleting?.let { l ->
-        ConfirmDialog(
-            title = stringResource(R.string.game_delete_title, l.name),
-            text = stringResource(R.string.game_delete_text),
-            confirm = stringResource(R.string.delete),
-            destructive = true,
-            onDismiss = { deleting = null },
-            onConfirm = {
-                games.delete(l.id)
-                deleting = null
-            },
-        )
+        SessionOverlayTheme {
+            ConfirmDialog(
+                title = stringResource(R.string.game_delete_title, l.name),
+                text = stringResource(R.string.game_delete_text),
+                confirm = stringResource(R.string.delete),
+                destructive = true,
+                containerColor = sessionOverlayColor(dialogOpacity, minAlpha = 0.45f),
+                onDismiss = { deleting = null },
+                onConfirm = {
+                    games.delete(l.id)
+                    deleting = null
+                },
+            )
+        }
     }
     if (creating) {
         TemplateDialog(onDismiss = { creating = false }) { t ->
@@ -273,28 +285,33 @@ private fun LayoutRow(
 /** 新建方案：从哪个模板开始 */
 @Composable
 private fun TemplateDialog(onDismiss: () -> Unit, onPick: (GameTemplate) -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.game_new_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                GameTemplate.entries.forEach { t ->
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onPick(t) }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                    ) {
-                        Text(stringResource(t.title), style = MaterialTheme.typography.bodyLarge)
-                        Text(stringResource(t.desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val dialogOpacity = AirhandApp.instance.settings.flow.collectAsState().value
+        .floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+    SessionOverlayTheme {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = sessionOverlayColor(dialogOpacity, minAlpha = 0.45f),
+            title = { Text(stringResource(R.string.game_new_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    GameTemplate.entries.forEach { t ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onPick(t) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                        ) {
+                            Text(stringResource(t.title), style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(t.desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    )
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
 }
 
 // ───────────────────────────── 编辑方案 ─────────────────────────────
@@ -644,18 +661,23 @@ private fun ColumnScope.ControlPanel(ed: LayoutEditor, c: GameControl, onPick: (
     }
 
     if (labeling && c is GameKey) {
-        EditTextDialog(
-            title = stringResource(R.string.game_label),
-            initial = c.label,
-            placeholder = GameKeys.label(c.binds, text),
-            supporting = stringResource(R.string.game_label_hint, GameKey.MAX_LABEL),
-            validate = { if (it.trim().length > GameKey.MAX_LABEL) "" else null },
-            onDismiss = { labeling = false },
-            onSave = { v ->
-                ed.update(c.id) { (it as GameKey).copy(label = v.trim()) }
-                labeling = false
-            },
-        )
+        val dialogOpacity = AirhandApp.instance.settings.flow.collectAsState().value
+            .floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+        SessionOverlayTheme {
+            EditTextDialog(
+                title = stringResource(R.string.game_label),
+                initial = c.label,
+                placeholder = GameKeys.label(c.binds, text),
+                supporting = stringResource(R.string.game_label_hint, GameKey.MAX_LABEL),
+                validate = { if (it.trim().length > GameKey.MAX_LABEL) "" else null },
+                containerColor = sessionOverlayColor(dialogOpacity, minAlpha = 0.45f),
+                onDismiss = { labeling = false },
+                onSave = { v ->
+                    ed.update(c.id) { (it as GameKey).copy(label = v.trim()) }
+                    labeling = false
+                },
+            )
+        }
     }
 }
 
@@ -686,17 +708,22 @@ private fun ColumnScope.LayoutPanel(ed: LayoutEditor) {
     SwitchRow(stringResource(R.string.game_haptics), null, l.haptics) { v -> ed.change { it.copy(haptics = v) } }
 
     if (renaming) {
-        EditTextDialog(
-            title = stringResource(R.string.game_rename),
-            initial = l.name,
-            label = stringResource(R.string.game_layout_name),
-            validate = { if (it.isBlank()) "" else null },
-            onDismiss = { renaming = false },
-            onSave = { v ->
-                ed.change { it.copy(name = v.trim()) }
-                renaming = false
-            },
-        )
+        val dialogOpacity = AirhandApp.instance.settings.flow.collectAsState().value
+            .floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+        SessionOverlayTheme {
+            EditTextDialog(
+                title = stringResource(R.string.game_rename),
+                initial = l.name,
+                label = stringResource(R.string.game_layout_name),
+                validate = { if (it.isBlank()) "" else null },
+                containerColor = sessionOverlayColor(dialogOpacity, minAlpha = 0.45f),
+                onDismiss = { renaming = false },
+                onSave = { v ->
+                    ed.change { it.copy(name = v.trim()) }
+                    renaming = false
+                },
+            )
+        }
     }
 }
 
@@ -717,10 +744,14 @@ private fun KeyPicker(
     val text = strings()
     var combo by remember { mutableStateOf(initial.size > 1) }
     val chosen = remember { mutableStateListOf<String>().apply { if (initial.size > 1) addAll(initial) } }
+    val sheetOpacity = AirhandApp.instance.settings.flow.collectAsState().value
+        .floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f
+    SessionOverlayTheme {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = sessionOverlayColor(sheetOpacity, minAlpha = 0.35f),
+        scrimColor = Color.Black.copy(alpha = 0.14f * sheetOpacity),
     ) {
         Column(
             Modifier
@@ -786,6 +817,7 @@ private fun KeyPicker(
                 }
             }
         }
+    }
     }
 }
 

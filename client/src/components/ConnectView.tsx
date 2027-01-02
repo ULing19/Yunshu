@@ -1133,12 +1133,14 @@ function useWideInspector(): boolean {
 /** 设备列表页：桌面端 Master-Detail + 柔和云雾网格/列表视图，移动端 2 列视觉 Bento 网格 */
 export function MyDevices({
   onOpen,
+  onSelect,
   onViewOnly,
   onShare,
   disabled,
   onlyPinned = false,
 }: {
   onOpen: (d: SavedDevice) => void;
+  onSelect?: (d: SavedDevice) => void;
   onViewOnly: (d: SavedDevice) => void;
   onShare: (d: SavedDevice) => void;
   disabled: boolean;
@@ -1593,9 +1595,15 @@ export function MyDevices({
       accountLoggedIn,
       selected: showInspector && selectedEntry?.key === entry.key,
       pinned: pinnedSet.has(entry.key),
-      clickToSelect: false,
+      clickToSelect: !!onSelect && IOS,
       canInspect: wideInspector,
-      onSelect: () => setInspectorKey((cur) => (cur === entry.key ? null : entry.key)),
+      onSelect: () => {
+        if (onSelect && IOS) {
+          onSelect(d);
+        } else {
+          setInspectorKey((cur) => (cur === entry.key ? null : entry.key));
+        }
+      },
       onTogglePin: () => togglePin(entry.key),
       onToggleMenu: () => setMenuCode((cur) => (cur === d.code ? null : d.code)),
       onCloseMenu: () => setMenuCode((cur) => (cur === d.code ? null : cur)),

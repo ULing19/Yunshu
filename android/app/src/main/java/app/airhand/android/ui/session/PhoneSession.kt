@@ -129,6 +129,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import app.airhand.android.ui.YunshuSegment
+import app.airhand.android.ui.YunshuSegmentedBar
 import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -195,6 +197,7 @@ import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
+import app.airhand.android.data.SidebarHideMode
 import app.airhand.android.data.TextEntry
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.UnlockMethod
@@ -207,6 +210,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.ScanDropRoomDialog
 import app.airhand.android.ui.TunnelToolsDialog
+import app.airhand.android.ui.TunnelToolsInlinePanel
 import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.DesktopUnlockDialog
 import app.airhand.android.ui.phone.QualityDeck
@@ -557,34 +561,37 @@ private fun PhoneSessionControls(
         // the session or switching apps disposes it without sending any text.
         var draft by remember(session) { mutableStateOf("") }
         val focus = remember { FocusRequester() }
-        AlertDialog(
-            onDismissRequest = ::hideKeyboard,
-            title = { Text(stringResource(R.string.vi_compose_title)) },
-            text = {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { if (it.length <= 4096) draft = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    maxLines = 4,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                LaunchedEffect(Unit) { focus.requestFocus() }
-            },
-            confirmButton = {
-                Button(
-                    enabled = draft.isNotEmpty(),
-                    onClick = {
-                        if (keyboard?.mode == KeyboardMode.COMPOSE && !session.viewOnly) {
-                            session.typeText(draft)
-                        }
-                        hideKeyboard()
-                    },
-                ) { Text(stringResource(R.string.transfer_send_text)) }
-            },
-            dismissButton = {
-                TextButton(onClick = ::hideKeyboard) { Text(stringResource(R.string.cancel)) }
-            },
-        )
+        SessionOverlayTheme {
+            AlertDialog(
+                onDismissRequest = ::hideKeyboard,
+                containerColor = sessionOverlayColor(effectiveOpacity, minAlpha = 0.45f),
+                title = { Text(stringResource(R.string.vi_compose_title)) },
+                text = {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 4096) draft = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        maxLines = 4,
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = draft.isNotEmpty(),
+                        onClick = {
+                            if (keyboard?.mode == KeyboardMode.COMPOSE && !session.viewOnly) {
+                                session.typeText(draft)
+                            }
+                            hideKeyboard()
+                        },
+                    ) { Text(stringResource(R.string.transfer_send_text)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = ::hideKeyboard) { Text(stringResource(R.string.cancel)) }
+                },
+            )
+        }
     }
 
     LaunchedEffect(inPip) {
@@ -810,7 +817,7 @@ private fun PhoneSessionControls(
             val hasUsbQuick = tunnelRules.isNotEmpty() && os != OsKind.IOS
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
-                autoHide = settings.floatingHandleAutoHide,
+                autoHide = settings.sidebarHideMode != SidebarHideMode.NEVER_HIDE,
                 opacityPct = effectiveOpacityPct,
                 menuOpen = menu,
                 audioOn = audioOn,
@@ -1120,18 +1127,151 @@ private fun PhoneSessionControls(
                         },
                     )
                     Page.DISPLAY_AUDIO -> {
-                        VideoCategoryPage(
-                            session = session,
-                            view = view,
-                            os = os,
-                            settings = settings,
-                            liveOpacityPct = effectiveOpacityPct,
-                            onLiveOpacityChange = { liveOpacityPct = it },
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onClose = { menu = false },
-                        )
-                        MenuSection(stringResource(R.string.cat_audio))
-                        AudioCategoryPage(session)
+                        if (tabletRails) {
+                            val adaptiveRes by session.adaptiveResolution.collectAsState()
+                            val videoSize by session.videoSize.collectAsState()
+                            val displays by session.displays.collectAsState()
+                            val privacy by session.privacyState.collectAsState()
+                            val extend by session.extendState.collectAsState()
+                            val audioOnNow by session.audioOn.collectAsState()
+                            val muteHostOn by session.muteHostAudioOn.collectAsState()
+                            val avSyncOn by session.avSyncOn.collectAsState()
+
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TabletSectionLabel(stringResource(R.string.tablet_section_display))
+                                TabletMenuCard {
+                                    if (os == OsKind.WINDOWS) {
+                                        val resHint = videoSize?.let { "${it.first}×${it.second}" }
+                                        TabletSwitchRow(
+                                            title = stringResource(R.string.adaptive_resolution),
+                                            checked = adaptiveRes,
+                                            trailingText = resHint,
+                                            onCheckedChange = { session.setAdaptiveResolution(it) },
+                                        )
+                                        HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    }
+                                    Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        YunshuSegmentedBar(
+                                            items = listOf(
+                                                YunshuSegment(stringResource(R.string.tv_scale_fit)),
+                                                YunshuSegment(stringResource(R.string.tv_scale_fill)),
+                                                YunshuSegment(stringResource(R.string.tv_scale_stretch)),
+                                            ),
+                                            selectedIndex = ScaleMode.entries.indexOf(settings.phoneScale).coerceAtLeast(0),
+                                            onSelect = { idx ->
+                                                val m = ScaleMode.entries[idx]
+                                                if (m == ScaleMode.FIT) view.fit()
+                                                app.updateSettings { it.copy(phoneScale = m) }
+                                            },
+                                            showIcons = false,
+                                            height = 34.dp,
+                                        )
+                                    }
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletSwitchRow(
+                                        title = stringResource(R.string.show_stats),
+                                        checked = settings.showStats,
+                                        onCheckedChange = { v -> app.updateSettings { it.copy(showStats = v) } },
+                                    )
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletSwitchRow(
+                                        title = stringResource(R.string.auto_rotate),
+                                        checked = settings.autoRotate,
+                                        onCheckedChange = { v -> app.updateSettings { it.copy(autoRotate = v) } },
+                                    )
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletSwitchRow(
+                                        title = stringResource(R.string.auto_pip_all),
+                                        checked = settings.tabletAutoPip,
+                                        onCheckedChange = { v -> app.updateSettings { it.copy(tabletAutoPip = v) } },
+                                    )
+                                }
+
+                                TabletSectionLabel(stringResource(R.string.tablet_section_sidebar))
+                                TabletMenuCard {
+                                    PercentSliderRow(
+                                        label = stringResource(R.string.floating_handle_opacity),
+                                        value = effectiveOpacityPct,
+                                        min = Settings.FLOAT_OPACITY_MIN,
+                                        max = Settings.FLOAT_OPACITY_MAX,
+                                        step = Settings.FLOAT_OPACITY_STEP,
+                                        onLiveChange = { liveOpacityPct = it },
+                                    ) { v -> app.updateSettings { it.copy(floatingHandleOpacity = v) } }
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    SidebarHideModePicker(settings.sidebarHideMode) { next ->
+                                        app.updateSettings {
+                                            it.copy(
+                                                sidebarHideMode = next,
+                                                floatingHandleAutoHide = next != SidebarHideMode.NEVER_HIDE,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                TabletSectionLabel(stringResource(R.string.tablet_section_audio))
+                                TabletMenuCard {
+                                    TabletSwitchRow(
+                                        title = stringResource(R.string.play_audio),
+                                        checked = audioOnNow,
+                                        onCheckedChange = { session.setAudio(it) },
+                                    )
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletSwitchRow(
+                                        title = stringResource(R.string.mute_host_audio),
+                                        checked = muteHostOn,
+                                        enabled = audioOnNow,
+                                        onCheckedChange = { session.setMuteHostAudio(it) },
+                                    )
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletSwitchRow(
+                                        title = stringResource(R.string.av_sync),
+                                        checked = avSyncOn,
+                                        enabled = audioOnNow,
+                                        onCheckedChange = { session.setAvSync(it) },
+                                    )
+                                }
+
+                                TabletSectionLabel(stringResource(R.string.tablet_section_quality))
+                                TabletMenuCard {
+                                    Quality(session)
+                                }
+
+                                if (displays.size > 1) {
+                                    TabletSectionLabel(stringResource(R.string.menu_displays))
+                                    TabletMenuCard {
+                                        Displays(session, onDone = { menu = false })
+                                    }
+                                }
+                                if (extend != null) {
+                                    TabletSectionLabel(stringResource(R.string.extend_toggle))
+                                    TabletMenuCard {
+                                        ExtendDisplay(session, os)
+                                    }
+                                }
+                                if (privacy != null) {
+                                    TabletSectionLabel(stringResource(R.string.privacy_toggle))
+                                    TabletMenuCard {
+                                        Privacy(session, os, settings) { update -> app.updateSettings(update) }
+                                    }
+                                }
+                            }
+                        } else {
+                            VideoCategoryPage(
+                                session = session,
+                                view = view,
+                                os = os,
+                                settings = settings,
+                                liveOpacityPct = effectiveOpacityPct,
+                                onLiveOpacityChange = { liveOpacityPct = it },
+                                onUpdate = { update -> app.updateSettings(update) },
+                                onClose = { menu = false },
+                            )
+                            MenuSection(stringResource(R.string.cat_audio))
+                            AudioCategoryPage(session)
+                        }
                     }
                     Page.MOUSE_TOUCH -> {
                         MouseTouchCategoryPage(
@@ -1196,52 +1336,81 @@ private fun PhoneSessionControls(
                         }
                     }
                     Page.SAFETY -> {
-                        if (privacy != null) {
-                            MenuSection(stringResource(R.string.privacy_toggle))
-                            Privacy(session, os, settings) { update -> app.updateSettings(update) }
-                        }
-                        if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                            val unlockTitle = stringResource(if (os == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)
-                            MenuSection(unlockTitle)
-                            MenuRow(
-                                title = unlockTitle,
-                                desc = stringResource(
-                                    when {
-                                        hasUnlockCred && savedDevice?.autoUnlock == true -> R.string.win_unlock_status_auto
-                                        hasUnlockCred -> R.string.win_unlock_status_manual
-                                        else -> R.string.win_unlock_status_off
-                                    },
-                                ),
-                                onClick = {
-                                    menu = false
-                                    unlockDialog = true
-                                },
-                            )
-                        }
-                        if (powerAllowed) {
-                            MenuSection(stringResource(R.string.power_menu))
-                            PowerCategoryPage(onSelect = handlePowerSelect)
-                        }
-                        MenuSection(stringResource(R.string.cat_help_info))
-                        SessionInfoSection(session)
-                    }
-                    Page.PERIPHERALS -> {
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if ((!viewOnlyOn || session.monitorMode) && os != OsKind.IOS) {
+                            if (privacy != null) {
+                                TabletSectionLabel(stringResource(R.string.privacy_toggle))
+                                TabletMenuCard {
+                                    Privacy(session, os, settings) { update -> app.updateSettings(update) }
+                                }
+                            }
+                            if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                                val unlockTitle = stringResource(if (os == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)
+                                TabletSectionLabel(unlockTitle)
                                 TabletMenuCard {
                                     TabletMenuRow(
-                                        Icons.Outlined.Usb,
-                                        R.string.tablet_open_usb_share,
-                                        trailingText = if (tunnelRules.isNotEmpty()) "${tunnelRules.size}" else null,
+                                        Icons.Outlined.LockOpen,
+                                        if (os == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title,
+                                        trailingText = stringResource(
+                                            when {
+                                                hasUnlockCred && savedDevice?.autoUnlock == true -> R.string.win_unlock_status_auto
+                                                hasUnlockCred -> R.string.win_unlock_status_manual
+                                                else -> R.string.win_unlock_status_off
+                                            },
+                                        ),
                                     ) {
-                                        hideKeyboard()
                                         menu = false
-                                        showTunnel = true
+                                        unlockDialog = true
                                     }
                                 }
+                            }
+                            if (powerAllowed) {
+                                TabletSectionLabel(stringResource(R.string.power_menu))
+                                TabletMenuCard {
+                                    PowerCategoryPage(onSelect = handlePowerSelect)
+                                }
+                            }
+                            TabletSectionLabel(stringResource(R.string.cat_help_info))
+                            TabletMenuCard {
+                                SessionInfoSection(session)
+                            }
+                        }
+                    }
+                    Page.PERIPHERALS -> {
+                        if ((!viewOnlyOn || session.monitorMode) && os != OsKind.IOS) {
+                            TunnelToolsInlinePanel(
+                                session = session,
+                                isOverlay = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            TabletSectionLabel(stringResource(R.string.tablet_section_input))
+                            TabletMenuCard {
+                                TabletSwitchRow(
+                                    title = stringResource(R.string.external_pointer_to_remote),
+                                    checked = settings.externalPointerToRemote,
+                                    onCheckedChange = { v -> app.updateSettings { it.copy(externalPointerToRemote = v) } },
+                                )
+                                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                TabletSwitchRow(
+                                    title = stringResource(R.string.external_keyboard_to_remote),
+                                    checked = settings.externalKeyboardToRemote,
+                                    onCheckedChange = { v -> app.updateSettings { it.copy(externalKeyboardToRemote = v) } },
+                                )
+                                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                TabletSwitchRow(
+                                    title = stringResource(R.string.local_cursor),
+                                    checked = settings.localCursor,
+                                    onCheckedChange = { v -> app.updateSettings { it.copy(localCursor = v) } },
+                                )
                             }
                             TabletMenuCard {
                                 TabletMenuRow(Icons.Outlined.Mouse, R.string.cat_mouse_touch) {
@@ -1253,33 +1422,13 @@ private fun PhoneSessionControls(
                                 }
                             }
                         }
-                        ToggleRow(
-                            title = stringResource(R.string.external_pointer_to_remote),
-                            desc = stringResource(
-                                if (settings.externalPointerToRemote) R.string.external_pointer_to_remote_on
-                                else R.string.external_pointer_to_remote_off,
-                            ),
-                            checked = settings.externalPointerToRemote,
-                        ) { v -> app.updateSettings { it.copy(externalPointerToRemote = v) } }
-                        ToggleRow(
-                            title = stringResource(R.string.external_keyboard_to_remote),
-                            desc = stringResource(
-                                if (settings.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
-                                else R.string.external_keyboard_to_remote_off,
-                            ),
-                            checked = settings.externalKeyboardToRemote,
-                        ) { v -> app.updateSettings { it.copy(externalKeyboardToRemote = v) } }
-                        ToggleRow(
-                            title = stringResource(R.string.local_cursor),
-                            desc = stringResource(R.string.local_cursor_desc),
-                            checked = settings.localCursor,
-                        ) { v -> app.updateSettings { it.copy(localCursor = v) } }
                     }
                     Page.MORE -> {
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            TabletSectionLabel(stringResource(R.string.tablet_section_sidebar))
                             TabletMenuCard {
                                 PercentSliderRow(
                                     label = stringResource(R.string.floating_handle_opacity),
@@ -1289,6 +1438,15 @@ private fun PhoneSessionControls(
                                     step = Settings.FLOAT_OPACITY_STEP,
                                     onLiveChange = { liveOpacityPct = it },
                                 ) { v -> app.updateSettings { it.copy(floatingHandleOpacity = v) } }
+                                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                SidebarHideModePicker(settings.sidebarHideMode) { next ->
+                                    app.updateSettings {
+                                        it.copy(
+                                            sidebarHideMode = next,
+                                            floatingHandleAutoHide = next != SidebarHideMode.NEVER_HIDE,
+                                        )
+                                    }
+                                }
                             }
                             TabletMenuCard {
                                 var hasPrevious = false
@@ -1333,7 +1491,7 @@ private fun PhoneSessionControls(
                             PowerCategoryPage(onSelect = handlePowerSelect)
                         }
                     }
-                    Page.DROP -> DropCategoryPage(session)
+                    Page.DROP -> DropCategoryPage(session, overlayAlpha = effectiveOpacity)
                     Page.POWER -> {
                         if (powerAllowed) PowerCategoryPage(onSelect = handlePowerSelect)
                     }
@@ -1361,11 +1519,15 @@ private fun PhoneSessionControls(
                 togglePage(Page.DISPLAY_AUDIO, true)
             })
             if ((!viewOnlyOn || session.monitorMode) && os != OsKind.IOS) {
-                add(TabletTool(Icons.Outlined.Usb, R.string.tablet_peripherals, tunnelRules.isNotEmpty()) {
-                    hideKeyboard()
-                    menu = false
-                    showTunnel = true
-                })
+                add(
+                    TabletTool(
+                        Icons.Outlined.Usb,
+                        R.string.tablet_peripherals,
+                        (menu && page == Page.PERIPHERALS) || tunnelRules.isNotEmpty(),
+                    ) {
+                        togglePage(Page.PERIPHERALS, true)
+                    },
+                )
             }
             if (settings.transferFloatMenu) add(TabletTool(Icons.Outlined.FolderOpen, R.string.cat_drop, menu && page == Page.DROP) {
                 togglePage(Page.DROP, true)
@@ -1394,7 +1556,11 @@ private fun PhoneSessionControls(
                 headerTitle = if (page == Page.MAIN) name.ifBlank { stringResource(R.string.tablet_remote_controls) } else stringResource(page.title),
                 isSubPage = page != Page.MAIN,
                 onBack = if (menuOnLeft || page == Page.MAIN) null else ({ page = Page.MAIN }),
-                autoHide = settings.floatingHandleAutoHide,
+                hideMode = when (settings.sidebarHideMode) {
+                    SidebarHideMode.GLOBAL_HIDE -> RailHideMode.GLOBAL
+                    SidebarHideMode.SMART_HIDE -> RailHideMode.SMART
+                    SidebarHideMode.NEVER_HIDE -> RailHideMode.NEVER
+                },
                 opacity = effectiveOpacity,
                 bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
                 brandIcon = {
@@ -1476,71 +1642,78 @@ private fun PhoneSessionControls(
     }
 
     if (confirmExit) {
-        AlertDialog(
-            onDismissRequest = { confirmExit = false },
-            title = { Text(stringResource(R.string.disconnect_title)) },
-            text = {
-                Text(
-                    "${stringResource(R.string.disconnect_text, name.ifBlank { Code.format(session.code) })}\n\n也可选择「暂时挂起」，保持后台连接并随时点击浮窗快速恢复画面。",
-                )
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            confirmExit = false
-                            onSuspend()
-                        },
-                    ) {
-                        Text("暂时挂起")
+        SessionOverlayTheme {
+            AlertDialog(
+                onDismissRequest = { confirmExit = false },
+                containerColor = sessionOverlayColor(effectiveOpacity, minAlpha = 0.45f),
+                title = { Text(stringResource(R.string.disconnect_title)) },
+                text = {
+                    Text(
+                        "${stringResource(R.string.disconnect_text, name.ifBlank { Code.format(session.code) })}\n\n也可选择「暂时挂起」，保持后台连接并随时点击浮窗快速恢复画面。",
+                    )
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                confirmExit = false
+                                onSuspend()
+                            },
+                        ) {
+                            Text("暂时挂起")
+                        }
+                        Button(
+                            onClick = {
+                                confirmExit = false
+                                onExit()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                        ) {
+                            Text(stringResource(R.string.disconnect))
+                        }
                     }
-                    Button(
-                        onClick = {
-                            confirmExit = false
-                            onExit()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.disconnect))
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmExit = false }) {
+                        Text(stringResource(R.string.cancel))
                     }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmExit = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     confirmPower?.let { action ->
         val label = stringResource(powerLabelRes(action))
         val target = name.ifBlank { Code.format(session.code) }
-        ConfirmDialog(
-            title = stringResource(R.string.power_confirm_title, label),
-            text = stringResource(R.string.power_confirm_body, label, target),
-            confirm = label,
-            destructive = true,
-            onDismiss = { confirmPower = null },
-            onConfirm = {
-                confirmPower = null
-                val ok = session.sendPower(action)
-                android.widget.Toast.makeText(
-                    ctx,
-                    if (ok) ctx.getString(R.string.power_sent, label, target)
-                    else ctx.getString(R.string.power_failed, label, "not live"),
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            },
-        )
+        SessionOverlayTheme {
+            ConfirmDialog(
+                title = stringResource(R.string.power_confirm_title, label),
+                text = stringResource(R.string.power_confirm_body, label, target),
+                confirm = label,
+                destructive = true,
+                containerColor = sessionOverlayColor(effectiveOpacity, minAlpha = 0.45f),
+                onDismiss = { confirmPower = null },
+                onConfirm = {
+                    confirmPower = null
+                    val ok = session.sendPower(action)
+                    android.widget.Toast.makeText(
+                        ctx,
+                        if (ok) ctx.getString(R.string.power_sent, label, target)
+                        else ctx.getString(R.string.power_failed, label, "not live"),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            )
+        }
     }
 
     if (showTunnel && live && (!viewOnlyOn || session.monitorMode)) {
         TunnelToolsDialog(
             session = session,
+            overlayAlpha = effectiveOpacity,
             onDismiss = { showTunnel = false },
         )
     }
@@ -1556,6 +1729,7 @@ private fun PhoneSessionControls(
             initialAutoSubmit = savedDevice?.unlockAutoSubmit ?: true,
             initialMethod = savedDevice?.unlockMethod ?: UnlockMethod.AUTO,
             hasSavedCredential = hasUnlockCred,
+            overlayAlpha = effectiveOpacity,
             onDismiss = { unlockDialog = false },
             onSaved = { _, _ ->
                 android.widget.Toast.makeText(ctx, R.string.win_unlock_saved, android.widget.Toast.LENGTH_SHORT).show()
@@ -2857,6 +3031,90 @@ private fun sliderToKbps(t: Float): Int {
 private fun formatBitrate(kbps: Int): String =
     if (kbps % 1000 == 0) "${kbps / 1000} Mbps" else "%.1f Mbps".format(Locale.US, kbps / 1000.0)
 
+@Composable
+private fun TabletSwitchRow(
+    title: String,
+    checked: Boolean,
+    trailingText: String? = null,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            title,
+            Modifier.weight(1f),
+            color = if (enabled) Color(0xFFF2F5F8) else Color(0xFFF2F5F8).copy(alpha = 0.45f),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                trailingText,
+                color = railAccent,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+            )
+        }
+        YunshuSwitch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
+private fun SidebarHideModePicker(
+    current: SidebarHideMode,
+    onSelect: (SidebarHideMode) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            stringResource(R.string.sidebar_hide_mode),
+            color = Color(0xFFB0B7C3),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 2.dp),
+        )
+        YunshuSegmentedBar(
+            items = listOf(
+                YunshuSegment(stringResource(R.string.sidebar_hide_global)),
+                YunshuSegment(stringResource(R.string.sidebar_hide_smart)),
+                YunshuSegment(stringResource(R.string.sidebar_hide_never)),
+            ),
+            selectedIndex = when (current) {
+                SidebarHideMode.GLOBAL_HIDE -> 0
+                SidebarHideMode.SMART_HIDE -> 1
+                SidebarHideMode.NEVER_HIDE -> 2
+            },
+            onSelect = { idx ->
+                onSelect(
+                    when (idx) {
+                        0 -> SidebarHideMode.GLOBAL_HIDE
+                        1 -> SidebarHideMode.SMART_HIDE
+                        else -> SidebarHideMode.NEVER_HIDE
+                    },
+                )
+            },
+            showIcons = false,
+            height = 34.dp,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SessionMenuStylePicker(settings: Settings, onUpdate: ((Settings) -> Settings) -> Unit) {
@@ -2929,8 +3187,14 @@ private fun VideoCategoryPage(
         onLiveChange = onLiveOpacityChange,
     ) { v -> onUpdate { it.copy(floatingHandleOpacity = v) } }
     if (settings.tabletSideRails) {
-        ToggleRow(stringResource(R.string.floating_handle_auto_hide), stringResource(R.string.floating_handle_auto_hide_desc),
-            settings.floatingHandleAutoHide) { v -> onUpdate { it.copy(floatingHandleAutoHide = v) } }
+        SidebarHideModePicker(settings.sidebarHideMode) { next ->
+            onUpdate {
+                it.copy(
+                    sidebarHideMode = next,
+                    floatingHandleAutoHide = next != SidebarHideMode.NEVER_HIDE,
+                )
+            }
+        }
     } else {
         SessionMenuStylePicker(settings, onUpdate)
     }
@@ -3799,7 +4063,7 @@ private fun NoticePill(text: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun DropCategoryPage(session: RemoteSession) {
+private fun DropCategoryPage(session: RemoteSession, overlayAlpha: Float? = null) {
     val airhandApp = AirhandApp.instance
     val settings by airhandApp.settings.flow.collectAsState()
     val dropState by airhandApp.scandrop.state.collectAsState()
@@ -4063,6 +4327,7 @@ private fun DropCategoryPage(session: RemoteSession) {
                 if (showExplorer) {
                     app.airhand.android.ui.RemoteExplorerDialog(
                         device = sessionDev,
+                        overlayAlpha = overlayAlpha,
                         onDismiss = { showExplorer = false },
                         onOpenTerminal = { cwd ->
                             showExplorer = false

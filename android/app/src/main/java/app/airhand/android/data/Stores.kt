@@ -95,6 +95,15 @@ enum class WheelMode(val id: String) {
     }
 }
 
+/** 远控侧栏与悬浮球隐藏模式：全局隐藏 / 智能隐藏 / 不隐藏 */
+enum class SidebarHideMode(val id: String) {
+    GLOBAL_HIDE("global"), SMART_HIDE("smart"), NEVER_HIDE("never");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SMART_HIDE
+    }
+}
+
 /** 远控悬浮菜单展开风格：底部抽屉（默认）/ 可上下滚动的悬浮面板 */
 enum class SessionMenuStyle(val id: String) {
     SHEET("sheet"), FLOATING("floating");
@@ -241,6 +250,8 @@ data class Settings(
     val textEntry: TextEntry = TextEntry.SYSTEM,
     /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
     val floatingHandleAutoHide: Boolean = true,
+    /** 远控侧栏与悬浮球隐藏模式（全局隐藏 / 智能隐藏 / 不隐藏） */
+    val sidebarHideMode: SidebarHideMode = SidebarHideMode.SMART_HIDE,
     val tabletSideRails: Boolean = true,
     /** 远控悬浮球/悬浮条与侧栏菜单不透明度（百分比 20..100，默认 58，贴近 UU 远程半透明磨砂观感） */
     val floatingHandleOpacity: Int = 58,
@@ -339,7 +350,8 @@ data class Settings(
         .put("autoShowKeyboard", autoShowKeyboard)
         .put("autoUseVirtualKeyboard", autoUseVirtualKeyboard)
         .put("textEntry", textEntry.id)
-        .put("floatingHandleAutoHide", floatingHandleAutoHide)
+        .put("floatingHandleAutoHide", sidebarHideMode != SidebarHideMode.NEVER_HIDE)
+        .put("sidebarHideMode", sidebarHideMode.id)
         .put("tabletSideRails", tabletSideRails)
         .put("floatingHandleOpacity", floatingHandleOpacity)
         .put("sessionOpacityV2", true)
@@ -457,7 +469,18 @@ data class Settings(
                 autoShowKeyboard = o.optBoolean("autoShowKeyboard", d.autoShowKeyboard),
                 autoUseVirtualKeyboard = o.optBoolean("autoUseVirtualKeyboard", d.autoUseVirtualKeyboard),
                 textEntry = TextEntry.of(o.optString("textEntry")),
-                floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
+                floatingHandleAutoHide = if (o.has("sidebarHideMode")) {
+                    SidebarHideMode.of(o.optStringOrNull("sidebarHideMode")) != SidebarHideMode.NEVER_HIDE
+                } else {
+                    o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide)
+                },
+                sidebarHideMode = if (o.has("sidebarHideMode")) {
+                    SidebarHideMode.of(o.optStringOrNull("sidebarHideMode"))
+                } else if (o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide)) {
+                    SidebarHideMode.SMART_HIDE
+                } else {
+                    SidebarHideMode.NEVER_HIDE
+                },
                 tabletSideRails = o.optBoolean("tabletSideRails", d.tabletSideRails),
                 floatingHandleOpacity = migratedOpacity,
                 sessionMenuStyle = SessionMenuStyle.of(o.optStringOrNull("sessionMenuStyle")),

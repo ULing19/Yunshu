@@ -116,6 +116,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import app.airhand.android.ui.YunshuSegment
+import app.airhand.android.ui.YunshuSegmentedBar
 import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
@@ -162,6 +164,7 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AccountManager
 import app.airhand.android.data.SessionMenuStyle
 import app.airhand.android.data.Settings
+import app.airhand.android.data.SidebarHideMode
 import app.airhand.android.data.TextEntry
 import app.airhand.android.data.ShareConfig
 import app.airhand.android.data.ThemeMode
@@ -367,13 +370,49 @@ fun SettingsTab(
                         Toggle(Icons.Outlined.ScreenRotation, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                             app.updateSettings { it.copy(autoRotate = v) }
                         }
-                        Toggle(
-                            Icons.Outlined.Timer,
-                            stringResource(R.string.floating_handle_auto_hide),
-                            stringResource(R.string.floating_handle_auto_hide_desc),
-                            s.floatingHandleAutoHide,
-                        ) { v ->
-                            app.updateSettings { it.copy(floatingHandleAutoHide = v) }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(Icons.Outlined.Timer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    stringResource(R.string.sidebar_hide_mode),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
+                            YunshuSegmentedBar(
+                                items = listOf(
+                                    YunshuSegment(stringResource(R.string.sidebar_hide_global)),
+                                    YunshuSegment(stringResource(R.string.sidebar_hide_smart)),
+                                    YunshuSegment(stringResource(R.string.sidebar_hide_never)),
+                                ),
+                                selectedIndex = when (s.sidebarHideMode) {
+                                    SidebarHideMode.GLOBAL_HIDE -> 0
+                                    SidebarHideMode.SMART_HIDE -> 1
+                                    SidebarHideMode.NEVER_HIDE -> 2
+                                },
+                                onSelect = { idx ->
+                                    val next = when (idx) {
+                                        0 -> SidebarHideMode.GLOBAL_HIDE
+                                        1 -> SidebarHideMode.SMART_HIDE
+                                        else -> SidebarHideMode.NEVER_HIDE
+                                    }
+                                    app.updateSettings {
+                                        it.copy(
+                                            sidebarHideMode = next,
+                                            floatingHandleAutoHide = next != SidebarHideMode.NEVER_HIDE,
+                                        )
+                                    }
+                                },
+                                showIcons = false,
+                                height = 36.dp,
+                            )
                         }
                         Item(
                             Icons.Outlined.Opacity,

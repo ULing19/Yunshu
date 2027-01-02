@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -73,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -394,6 +397,78 @@ private fun PhoneHome(
     val useTabletRail = isTabletLayout()
     val useLandscapeRail = !useTabletRail && isPhoneLandscape()
     val useRail = useTabletRail || useLandscapeRail
+    val activePhase = session?.phase?.collectAsState()?.value
+    val activeHostName = session?.hostName?.collectAsState()?.value.orEmpty()
+    val showRailSessionCard = session != null && (
+        activePhase is RemoteSession.Phase.Live || activePhase is RemoteSession.Phase.Reconnecting
+    )
+
+    @Composable
+    fun RailActiveSessionCard(compact: Boolean = false) {
+        val s = session ?: return
+        val reconnecting = activePhase is RemoteSession.Phase.Reconnecting
+        val label = activeHostName.ifBlank { s.directAddr ?: s.code }
+        val statusRes = if (reconnecting) R.string.rail_session_reconnecting else R.string.rail_session_live
+        val dotColor = if (reconnecting) Color(0xFFFBBF24) else Color(0xFF4ADE80)
+        Surface(
+            onClick = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+            shape = RoundedCornerShape(12.dp),
+            color = Color.Transparent,
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .width(if (compact) 60.dp else 68.dp)
+                .padding(top = if (compact) 2.dp else 4.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF1565F0), Color(0xFF00B8A9)),
+                        ),
+                    )
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(Modifier.size(5.5.dp).clip(CircleShape).background(dotColor))
+                        Text(
+                            stringResource(statusRes),
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.disconnect),
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .clickable { app.endSession(s) },
+                    )
+                }
+                Text(
+                    label,
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -539,8 +614,12 @@ private fun PhoneHome(
                         Column(
                             modifier = Modifier.padding(top = 12.dp, bottom = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Logo(32.dp)
+                            if (showRailSessionCard) {
+                                RailActiveSessionCard(compact = false)
+                            }
                         }
                     },
                 ) {
@@ -617,6 +696,9 @@ private fun PhoneHome(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
+                    if (showRailSessionCard) {
+                        RailActiveSessionCard(compact = true)
+                    }
                     @Composable
                     fun CompactRailItem(
                         selected: Boolean,

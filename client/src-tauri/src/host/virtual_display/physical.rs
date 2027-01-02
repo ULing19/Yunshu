@@ -14,26 +14,24 @@ use super::Mode;
 ///   长边 ≥ `min(cur_long, client_long, 1280)`；
 /// * 保持与当前物理主屏相同的横竖方向，不擅自旋转本地物理屏；
 /// * 若当前分辨率已与控制端比例相差 ≤ 2%，或没有任何候选能把比例误差改善超过 3%，仅考虑同分辨率下受支持的更高刷新率。
-pub(crate) fn pick_native_mode(
+pub(crate) fn rank_native_modes(
     available: &[Mode],
     current: Mode,
     pref: ClientDisplayPref,
-) -> Option<Mode> {
+) -> Vec<Mode> {
     if !pref.match_client
         || pref.width == 0
         || pref.height == 0
         || current.width == 0
         || current.height == 0
     {
-        return None;
+        return Vec::new();
     }
 
     let target_ratio = pref.width as f64 / pref.height as f64;
     let cur_ratio = current.width as f64 / current.height as f64;
     let cur_err = (cur_ratio / target_ratio).ln().abs();
-    // Preserve the native resolution if it already fits. A faster supported
-    // refresh rate can still be useful for a high-refresh controller.
-    let faster_native = available
+    let mut faster_native: Vec<Mode> = available
         .iter()
         .copied()
         .filter(|m| {
@@ -42,7 +40,8 @@ pub(crate) fn pick_native_mode(
                 && m.hz > current.hz.saturating_add(1)
                 && m.hz <= u32::from(pref.refresh_hz).min(240)
         })
-        .max_by_key(|m| m.hz);
+        .collect();
+    faster_native.sort_by_key(|m| std::cmp::Reverse(m.hz));
     if cur_err <= 0.02 {
         return faster_native;
     }
@@ -54,60 +53,85 @@ pub(crate) fn pick_native_mode(
     let pref_long = (pref.width as u32).max(pref.height as u32);
     let min_short = cur_short.min(pref_short).min(900);
     let min_long = cur_long.min(pref_long).min(1280);
+    let max_native_short = cur_short.max(pref_short);
+    let max_native_long = cur_long.max(pref_long);
     let max_pref_hz = current.hz.max(pref.refresh_hz as u32).max(60);
 
     let aspect_err = |m: Mode| -> f64 { ((m.width as f64 / m.height as f64) / target_ratio).ln().abs() };
 
-    let candidates: Vec<Mode> = available
+    let mut candidates: Vec<Mode> = available
         .iter()
         .copied()
         .filter(|m| {
             m.width > 0
                 && m.height > 0
+                && !(m.width == current.width && m.height == current.height)
                 && m.width.max(m.height) <= 3840
                 && m.width.min(m.height) <= 2160
                 && (m.width >= m.height) == cur_landscape
                 && m.width.min(m.height) >= min_short
                 && m.width.max(m.height) >= min_long
+                && aspect_err(*m) + 0.03 < cur_err
         })
         .collect();
+
+    if candidates.is_empty() {
+        return faster_native;
+    }
 
     let best_err = candidates
         .iter()
         .map(|&m| aspect_err(m))
         .fold(f64::INFINITY, f64::min);
 
-    // 若没有任何高清原生模式能明显缩小黑边（改善幅度 <= 3%），保持当前原生分辨率
-    if !best_err.is_finite() || best_err + 0.03 >= cur_err {
-        return faster_native;
-    }
+    // 排序优先级：
+    // 1) 最贴近控制端宽高比的档位（best_err + 0.02 内）优先，其余改善档位按误差升序兜底；
+    // 2) 非超分（不超出 max(当前屏, 控制端) 物理像素）优先于 DSR 虚拟放大模式；
+    // 3) 更高像素数优先；4) 刷新率不超过 max_pref_hz 优先；5) 更高刷新率；6) 误差更小。
+    candidates.sort_by(|a, b| {
+        let err_a = aspect_err(*a);
+        let err_b = aspect_err(*b);
+        let top_a = err_a <= best_err + 0.02;
+        let top_b = err_b <= best_err + 0.02;
+        top_b
+            .cmp(&top_a)
+            .then_with(|| {
+                if !top_a {
+                    err_a.partial_cmp(&err_b).unwrap_or(std::cmp::Ordering::Equal)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| {
+                let within_a = a.width.max(a.height) <= max_native_long
+                    && a.width.min(a.height) <= max_native_short;
+                let within_b = b.width.max(b.height) <= max_native_long
+                    && b.width.min(b.height) <= max_native_short;
+                within_b.cmp(&within_a)
+            })
+            .then_with(|| {
+                let px_a = (a.width as u64) * (a.height as u64);
+                let px_b = (b.width as u64) * (b.height as u64);
+                px_b.cmp(&px_a)
+            })
+            .then_with(|| {
+                let hz_ok_a = a.hz <= max_pref_hz;
+                let hz_ok_b = b.hz <= max_pref_hz;
+                hz_ok_b.cmp(&hz_ok_a)
+            })
+            .then_with(|| b.hz.cmp(&a.hz))
+            .then_with(|| err_a.partial_cmp(&err_b).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    candidates.extend(faster_native);
+    candidates
+}
 
-    // 在最佳宽高比档位（误差在 best_err + 0.02 内）中，优先最高像素数，再选最接近当前/期望的最高刷新率
-    let chosen = candidates
-        .into_iter()
-        .filter(|&m| aspect_err(m) <= best_err + 0.02)
-        .max_by(|a, b| {
-            let px_a = (a.width as u64) * (a.height as u64);
-            let px_b = (b.width as u64) * (b.height as u64);
-            px_a.cmp(&px_b)
-                .then_with(|| {
-                    let hz_ok_a = a.hz <= max_pref_hz;
-                    let hz_ok_b = b.hz <= max_pref_hz;
-                    hz_ok_a.cmp(&hz_ok_b)
-                })
-                .then_with(|| a.hz.cmp(&b.hz))
-                .then_with(|| {
-                    // 若像素和刷新率都一样，选宽高比误差更小的
-                    aspect_err(*b)
-                        .partial_cmp(&aspect_err(*a))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        })?;
-
-    if chosen.width == current.width && chosen.height == current.height {
-        return None;
-    }
-    Some(chosen)
+pub(crate) fn pick_native_mode(
+    available: &[Mode],
+    current: Mode,
+    pref: ClientDisplayPref,
+) -> Option<Mode> {
+    rank_native_modes(available, current, pref).into_iter().next()
 }
 
 #[cfg(windows)]
@@ -124,7 +148,7 @@ mod imp {
     };
     use windows::core::HSTRING;
 
-    use super::pick_native_mode;
+    use super::rank_native_modes;
     use crate::host::desktop;
     use crate::host::virtual_display::{Mode, topology};
 
@@ -188,7 +212,6 @@ mod imp {
         }
         by_mode
             .into_iter()
-            .filter(|(_, (stretched, _))| !*stretched)
             .map(|((width, height, hz), (_, dm))| (Mode { width, height, hz }, dm))
             .collect()
     }
@@ -222,59 +245,76 @@ mod imp {
 
         let native = enumerate_native_modes(&wide_name, &cur_dm);
         let modes: Vec<Mode> = native.iter().map(|(m, _)| *m).collect();
-        let Some(chosen) = pick_native_mode(&modes, base_mode, pref) else {
+        let ranked = rank_native_modes(&modes, base_mode, pref);
+        if ranked.is_empty() {
             drop(guard);
             return restore();
-        };
+        }
 
+        let top = ranked[0];
         if let Some(saved) = guard.as_ref()
             && saved.device_name == device_name
-            && saved.applied_mode == chosen
-            && cur_mode.width == chosen.width
-            && cur_mode.height == chosen.height
-            && cur_mode.hz.abs_diff(chosen.hz) <= 1
+            && saved.applied_mode == top
+            && cur_mode.width == top.width
+            && cur_mode.height == top.height
+            && cur_mode.hz.abs_diff(top.hz) <= 1
         {
             return false;
         }
 
-        let Some((_, target_dm)) = native.into_iter().find(|(m, _)| *m == chosen) else {
-            return false;
-        };
+        let mut dm_map: HashMap<(u32, u32, u32), DEVMODEW> = native
+            .into_iter()
+            .map(|(m, dm)| ((m.width, m.height, m.hz), dm))
+            .collect();
+        for chosen in ranked {
+            if let Some(saved) = guard.as_ref()
+                && saved.device_name == device_name
+                && saved.applied_mode == chosen
+                && cur_mode.width == chosen.width
+                && cur_mode.height == chosen.height
+                && cur_mode.hz.abs_diff(chosen.hz) <= 1
+            {
+                return false;
+            }
+            let Some(target_dm) = dm_map.remove(&(chosen.width, chosen.height, chosen.hz)) else {
+                continue;
+            };
+            let r = unsafe {
+                ChangeDisplaySettingsExW(&wide_name, Some(&target_dm), None, CDS_TYPE(0), None)
+            };
+            if r != DISP_CHANGE_SUCCESSFUL {
+                warn!(
+                    device = %device_name,
+                    ?chosen,
+                    code = r.0,
+                    "native physical adaptive resolution switch failed, trying next ranked mode"
+                );
+                continue;
+            }
 
-        let r = unsafe {
-            ChangeDisplaySettingsExW(&wide_name, Some(&target_dm), None, CDS_TYPE(0), None)
-        };
-        if r != DISP_CHANGE_SUCCESSFUL {
-            warn!(
+            info!(
                 device = %device_name,
-                ?chosen,
-                code = r.0,
-                "native physical adaptive resolution switch failed, keeping current display mode"
+                from = ?base_mode,
+                to = ?chosen,
+                client = format_args!("{}x{}", pref.width, pref.height),
+                "switched physical primary display to native adaptive mode (temporary, non-persistent)"
             );
-            return false;
-        }
-
-        info!(
-            device = %device_name,
-            from = ?base_mode,
-            to = ?chosen,
-            client = format_args!("{}x{}", pref.width, pref.height),
-            "switched physical primary display to native adaptive mode (temporary, non-persistent)"
-        );
-        match guard.as_mut() {
-            Some(saved) if saved.device_name == device_name => {
-                saved.applied_mode = chosen;
+            match guard.as_mut() {
+                Some(saved) if saved.device_name == device_name => {
+                    saved.applied_mode = chosen;
+                }
+                _ => {
+                    *guard = Some(SavedPhysical {
+                        device_name,
+                        original_dm: cur_dm,
+                        original_mode: cur_mode,
+                        applied_mode: chosen,
+                    });
+                }
             }
-            _ => {
-                *guard = Some(SavedPhysical {
-                    device_name,
-                    original_dm: cur_dm,
-                    original_mode: cur_mode,
-                    applied_mode: chosen,
-                });
-            }
+            return true;
         }
-        true
+        false
     }
 
     /// 立即恢复被临时修改的物理主屏分辨率与刷新率（幂等）。返回是否实际执行了恢复。
@@ -437,5 +477,26 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn rank_native_modes_prefers_non_dsr_and_keeps_fallbacks() {
+        let current = m(1920, 1080, 120);
+        let available = vec![
+            m(1920, 1080, 120),
+            m(3840, 2400, 120), // exceeds max(cur, pref) (DSR-like)
+            m(1920, 1200, 120), // exact non-DSR match
+            m(1600, 1200, 120), // fallback improving mode
+        ];
+        let pref = ClientDisplayPref {
+            width: 2400,
+            height: 1600,
+            dpi: 320,
+            refresh_hz: 120,
+            match_client: true,
+        };
+        let ranked = rank_native_modes(&available, current, pref);
+        assert_eq!(ranked.first(), Some(&m(1920, 1200, 120)));
+        assert!(ranked.contains(&m(1600, 1200, 120)));
     }
 }

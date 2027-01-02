@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
@@ -94,6 +93,19 @@ private val tabletDrawerScheme = darkColorScheme(
     errorContainer = Color(0xFF471C26),
     onErrorContainer = Color(0xFFFFDDE2),
 )
+
+internal enum class RailHideMode { GLOBAL, SMART, NEVER }
+
+@Composable
+internal fun TabletSectionLabel(text: String) {
+    Text(
+        text,
+        color = Color(0xFFB0B7C3),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+    )
+}
 
 @Composable
 internal fun TabletMenuCard(
@@ -252,14 +264,14 @@ internal fun TabletSessionLayout(
     headerTitle: String,
     isSubPage: Boolean,
     onBack: (() -> Unit)?,
-    autoHide: Boolean,
+    hideMode: RailHideMode,
     opacity: Float,
     bottomInset: Dp,
     brandIcon: @Composable () -> Unit,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    var railsExpanded by rememberSaveable { mutableStateOf(true) }
+    var railsExpanded by rememberSaveable { mutableStateOf(hideMode != RailHideMode.GLOBAL) }
     var orbOnLeft by rememberSaveable { mutableStateOf(false) }
     var orbYFraction by rememberSaveable { mutableFloatStateOf(0.18f) }
     var orbDocked by rememberSaveable { mutableStateOf(false) }
@@ -269,19 +281,27 @@ internal fun TabletSessionLayout(
     var lastTouch by remember { mutableLongStateOf(0L) }
     val open = railsExpanded || menuOpen
 
-    LaunchedEffect(railsExpanded, autoHide, interacting, lastTouch, menuOpen) {
-        if (railsExpanded && autoHide && !interacting && !menuOpen) {
-            delay(3500L)
+    LaunchedEffect(hideMode) {
+        when (hideMode) {
+            RailHideMode.NEVER -> railsExpanded = true
+            RailHideMode.GLOBAL -> if (!menuOpen) railsExpanded = false
+            RailHideMode.SMART -> Unit
+        }
+    }
+
+    LaunchedEffect(railsExpanded, hideMode, interacting, lastTouch, menuOpen) {
+        if (railsExpanded && hideMode != RailHideMode.NEVER && !interacting && !menuOpen) {
+            delay(if (hideMode == RailHideMode.GLOBAL) 2000L else 3500L)
             railsExpanded = false
         }
     }
 
-    LaunchedEffect(open, orbDragging, orbWakeTick) {
+    LaunchedEffect(open, orbDragging, orbWakeTick, hideMode) {
         if (open || orbDragging) {
             orbDocked = false
         } else {
             orbDocked = false
-            delay(2200L)
+            delay(if (hideMode == RailHideMode.GLOBAL) 1600L else 2200L)
             orbDocked = true
         }
     }
@@ -304,18 +324,16 @@ internal fun TabletSessionLayout(
     val orbIdleColor = overlayBase.copy(alpha = (panelAlpha + 0.08f).coerceIn(0.32f, 0.88f))
     val orbDragColor = overlayBase.copy(alpha = 0.88f)
 
-    val collapseBoth = {
-        if (menuOpen) onDismiss()
-        railsExpanded = false
-    }
-
     Box(Modifier.fillMaxSize()) {
         if (menuOpen) {
             Box(
                 Modifier
                     .matchParentSize()
                     .background(Color.Black.copy(alpha = 0.05f * panelAlpha))
-                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+                    .clickable(remember { MutableInteractionSource() }, indication = null) {
+                        onDismiss()
+                        if (hideMode == RailHideMode.GLOBAL) railsExpanded = false
+                    },
             )
         }
         val safeTop = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
@@ -344,7 +362,7 @@ internal fun TabletSessionLayout(
                 val orbPx = with(density) { floatingOrbSize.toPx() }
                 val edgePadPx = with(density) { edgePad.toPx() }
                 val maxYPx = (with(density) { (maxHeight - safeTop).toPx() } - orbPx - edgePadPx * 2f).coerceAtLeast(0f)
-                val tuckPx = orbPx * 0.44f
+                val tuckPx = orbPx * if (hideMode == RailHideMode.GLOBAL) 0.56f else 0.44f
                 var dragX by remember { mutableFloatStateOf(0f) }
                 var dragY by remember { mutableFloatStateOf(0f) }
 
@@ -374,6 +392,7 @@ internal fun TabletSessionLayout(
                 val orbAlpha by animateFloatAsState(
                     targetValue = when {
                         orbDragging -> 0.95f
+                        orbDocked && hideMode == RailHideMode.GLOBAL -> 0.18f
                         orbDocked -> 0.36f
                         else -> (panelAlpha + 0.14f).coerceIn(0.42f, 0.88f)
                     },
@@ -437,10 +456,10 @@ internal fun TabletSessionLayout(
                 }
             } else {
                 if (!hideOppositeRail || menuOnLeft) {
-                    TabletRail(left, true, currentRailWidth, compactRail, panelAlpha, safeTop, interactionModifier, collapseBoth)
+                    TabletRail(left, true, currentRailWidth, compactRail, panelAlpha, safeTop, interactionModifier)
                 }
                 if (!hideOppositeRail || !menuOnLeft) {
-                    TabletRail(right, false, currentRailWidth, compactRail, panelAlpha, safeTop, interactionModifier, collapseBoth)
+                    TabletRail(right, false, currentRailWidth, compactRail, panelAlpha, safeTop, interactionModifier)
                 }
             }
 
@@ -516,7 +535,6 @@ private fun BoxWithConstraintsScope.TabletRail(
     panelAlpha: Float,
     safeTop: Dp,
     interactionModifier: Modifier,
-    onCollapseBoth: () -> Unit,
 ) {
     val alignment = if (left) Alignment.TopStart else Alignment.TopEnd
     val entrance = remember { Animatable(0f) }
@@ -550,24 +568,6 @@ private fun BoxWithConstraintsScope.TabletRail(
                 Modifier.fillMaxSize().padding(top = safeTop),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(if (compact) 30.dp else 36.dp)
-                        .clickable(role = Role.Button, onClick = onCollapseBoth),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (left) Icons.Outlined.ChevronLeft else Icons.Outlined.ChevronRight,
-                        stringResource(
-                            R.string.tablet_collapse_rail,
-                            stringResource(if (left) R.string.tablet_tools else R.string.tablet_actions),
-                        ),
-                        Modifier.size(18.dp),
-                        tint = railInk.copy(alpha = 0.72f),
-                    )
-                }
-                HorizontalDivider(thickness = 0.75.dp, color = tabletHairline)
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val minCellHeight = if (compact) 54.dp else 72.dp
                     val totalMin = minCellHeight * tools.size

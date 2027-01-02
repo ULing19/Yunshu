@@ -11,10 +11,25 @@ class SettingsTest {
     fun upgradedTabletKeepsPhoneMenuPreferencesWhenSwitchingLayouts() {
         val upgraded = Settings.parse(JSONObject().put("sessionMenuStyle", "floating").put("floatingHandleAutoHide", false))
         assertTrue(upgraded.tabletSideRails)
+        assertEquals(SidebarHideMode.NEVER_HIDE, upgraded.sidebarHideMode)
         val restored = Settings.parse(upgraded.copy(tabletSideRails = false).toJson())
         assertFalse(restored.tabletSideRails)
         assertFalse(restored.floatingHandleAutoHide)
+        assertEquals(SidebarHideMode.NEVER_HIDE, restored.sidebarHideMode)
         assertEquals(SessionMenuStyle.FLOATING, restored.sessionMenuStyle)
+    }
+
+    @Test
+    fun persistsSidebarHideModesAndMigratesLegacyBoolean() {
+        assertEquals(SidebarHideMode.SMART_HIDE, Settings.parse(JSONObject()).sidebarHideMode)
+        assertEquals(SidebarHideMode.SMART_HIDE, Settings.parse(JSONObject().put("floatingHandleAutoHide", true)).sidebarHideMode)
+        assertEquals(SidebarHideMode.NEVER_HIDE, Settings.parse(JSONObject().put("floatingHandleAutoHide", false)).sidebarHideMode)
+        for (mode in SidebarHideMode.entries) {
+            val saved = Settings(sidebarHideMode = mode)
+            val parsed = Settings.parse(saved.toJson())
+            assertEquals(mode, parsed.sidebarHideMode)
+            assertEquals(mode != SidebarHideMode.NEVER_HIDE, parsed.floatingHandleAutoHide)
+        }
     }
 
     @Test

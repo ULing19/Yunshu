@@ -7,7 +7,6 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::VirtualDisplaySpec;
 use tracing::{info, warn};
 
 use super::block::Blocker;
@@ -102,8 +101,8 @@ fn run() {
     let mut physical_mode = Mode::default();
     // 上一次已成功应用到虚拟显示器的模式（控制端旋转/分屏/扩展分辨率变更时触发重设）
     let mut applied_mode: Option<Mode> = None;
-    // 针对某个扩展规格已经重启过一次驱动写 vdd_settings.xml：防死循环
-    let mut bounced_spec: Option<VirtualDisplaySpec> = None;
+    // 针对某个目标分辨率模式已经重启过一次驱动写 vdd_settings.xml：防死循环（防窥与无线副屏共用）
+    let mut bounced_mode: Option<Mode> = None;
     // 这次启用之后已经把虚拟显示器换成了目标模式
     let mut mode_set = false;
     let mut restore_retry_at = None;
@@ -175,9 +174,11 @@ fn run() {
                 None => (None, None),
             }
         };
-        if extend_want.is_none() {
+        if !wants.privacy && extend_want.is_none() {
             extend_failures = 0;
-            bounced_spec = None;
+            bounced_mode = None;
+        } else if extend_want.is_none() {
+            extend_failures = 0;
         }
         if wants.privacy && blocker.is_none() {
             blocker = Some(Blocker::start());
@@ -236,7 +237,8 @@ fn run() {
                 failures = 0;
                 extend_failures = 0;
                 if facts.virtual_active && !mode_set {
-                    let can_bounce = extend_want.is_some() && bounced_spec != extend_want;
+                    let can_bounce = (extend_want.is_some() || wants.privacy)
+                        && bounced_mode != Some(target_mode);
                     match topology::apply_mode(target_mode, !can_bounce) {
                         Ok(true) => {
                             mode_set = true;
@@ -245,15 +247,20 @@ fn run() {
                         }
                         Ok(false) => {}
                         Err(e) => {
-                            if let Some(spec) = extend_want
-                                && bounced_spec != Some(spec)
+                            if (extend_want.is_some() || wants.privacy)
+                                && bounced_mode != Some(target_mode)
                             {
                                 // MttVDD 驱动只在启动时读取 vdd_settings.xml：目标分辨率或刷新率不在列表里时重写配置并重启设备一次
                                 info!(?target_mode, "reloading virtual display driver for requested mode: {e:#}");
-                                bounced_spec = Some(spec);
+                                bounced_mode = Some(target_mode);
                                 if let Err(we) = device::write_settings(target_mode) {
                                     warn!("{we:#}");
-                                    fail_extend_gen(extend_gen, crate::host::capture::wire_detail(&we));
+                                    if extend_want.is_some() {
+                                        fail_extend_gen(extend_gen, crate::host::capture::wire_detail(&we));
+                                    } else {
+                                        mode_set = true;
+                                        applied_mode = Some(target_mode);
+                                    }
                                 } else {
                                     match device::set_enabled(false) {
                                         Ok(()) => {
@@ -263,10 +270,15 @@ fn run() {
                                         }
                                         Err(de) => {
                                             warn!("{de:#}");
-                                            fail_extend_gen(
-                                                extend_gen,
-                                                crate::host::capture::wire_detail(&de),
-                                            );
+                                            if extend_want.is_some() {
+                                                fail_extend_gen(
+                                                    extend_gen,
+                                                    crate::host::capture::wire_detail(&de),
+                                                );
+                                            } else {
+                                                mode_set = true;
+                                                applied_mode = Some(target_mode);
+                                            }
                                         }
                                     }
                                 }

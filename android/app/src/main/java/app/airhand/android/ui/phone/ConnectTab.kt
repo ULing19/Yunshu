@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -34,8 +35,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,9 +50,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -95,6 +102,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -312,8 +320,8 @@ fun ConnectTab(
     val isTablet = isTabletLayout()
     val phoneLandscape = isPhoneLandscape()
     val devicesMaxWidth = when {
-        isTablet -> 1040.dp
-        phoneLandscape -> 960.dp
+        isTablet -> 900.dp
+        phoneLandscape -> 860.dp
         else -> ContentMaxWidth
     }
     val connectMaxWidth = if (isTablet || phoneLandscape) 860.dp else ContentMaxWidth
@@ -370,11 +378,15 @@ fun ConnectTab(
     var renamingDeviceGroup by remember { mutableStateOf<String?>(null) }
     val isDark = LocalAirhandDark.current
     val groupPrefs = remember { ctx.getSharedPreferences("airhand_ui_prefs", Context.MODE_PRIVATE) }
-    var useGridMode by remember { mutableStateOf(groupPrefs.getBoolean("devices_grid_mode", true)) }
+    var useGridMode by remember { mutableStateOf(groupPrefs.getBoolean("devices_uu_grid_mode", false)) }
     fun toggleViewMode() {
         val next = !useGridMode
         useGridMode = next
-        groupPrefs.edit().putBoolean("devices_grid_mode", next).apply()
+        groupPrefs.edit().putBoolean("devices_uu_grid_mode", next).apply()
+    }
+    var selectedDeviceCode by rememberSaveable { mutableStateOf<String?>(null) }
+    BackHandler(enabled = devicesOnly && selectedDeviceCode != null) {
+        selectedDeviceCode = null
     }
     val collapsedDeviceGroups = remember {
         mutableStateMapOf<String, Boolean>().apply {
@@ -604,7 +616,76 @@ fun ConnectTab(
         } ?: desktops.firstOrNull()
     }
 
-    LazyColumn(
+    val selectedDetailDevice = if (devicesOnly && selectedDeviceCode != null) {
+        devices.firstOrNull { it.code == selectedDeviceCode }
+    } else {
+        null
+    }
+
+    if (selectedDetailDevice != null) {
+        val d = selectedDetailDevice
+        val liveSess = sessions.firstOrNull {
+            it.phase.value == RemoteSession.Phase.Live &&
+                (it.code == d.code || (!d.hostKey.isNullOrBlank() && it.hostKey.equals(d.hostKey, ignoreCase = true)))
+        }
+        val preview = previewEntries[app.devicePreviews.keyOf(d)]
+        val canRefresh = !d.hostKey.isNullOrBlank() || (accountState.enabled && accountState.loggedIn)
+        UuDeviceDetailScreen(
+            modifier = modifier,
+            d = d,
+            isTablet = isTablet,
+            maxWidth = if (isTablet) 860.dp else ContentMaxWidth,
+            preview = preview,
+            liveSession = liveSess,
+            showScreenshot = settings.devicePreview,
+            canRefreshPreview = canRefresh,
+            connecting = busyCode == d.code,
+            waiting = waitingCode == d.code,
+            error = if (errorCode == d.code && code != d.code) error else null,
+            onBack = { selectedDeviceCode = null },
+            onRefreshPreview = { app.devicePreviews.scheduleOne(d, force = true) },
+            onConnect = {
+                if (waitingCode == d.code || busyCode == d.code) return@UuDeviceDetailScreen
+                connect(d.code, monitorMode = false, viewOnly = false)
+            },
+            onViewOnly = {
+                if (waitingCode == d.code || busyCode == d.code) return@UuDeviceDetailScreen
+                connect(d.code, monitorMode = false, viewOnly = true)
+            },
+            onMonitor = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
+                {
+                    if (waitingCode == d.code || busyCode == d.code) return@UuDeviceDetailScreen
+                    connect(d.code, monitorMode = true)
+                }
+            } else {
+                null
+            },
+            onOpenSession = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+            onDisconnect = { liveSess?.let { app.endSession(it) } ?: app.endSession() },
+            onRename = { renaming = d },
+            onGroup = { groupingDevice = d },
+            onUnlock = if (OsKind.of(d.hostOs) in setOf(OsKind.WINDOWS, OsKind.MAC)) ({ unlocking = d }) else null,
+            onExplorer = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) ({ explorerDevice = d }) else null,
+            onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) ({ terminalDevice = d to null }) else null,
+            onTunnel = if (OsKind.of(d.hostOs) != OsKind.IOS) ({ tunnelDevice = d }) else null,
+            onPower = if (PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
+                { action ->
+                    if (action == "lock") executeDevicePower(d, action)
+                    else confirmingPower = d to action
+                }
+            } else {
+                null
+            },
+            onCopy = {
+                app.clipboard.write(Code.format(d.code))
+                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+            },
+            onShareQr = { sharingDevice = d },
+            onDelete = {
+                deleting = d
+            },
+        )
+    } else LazyColumn(
         modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         contentPadding = PaddingValues(bottom = 28.dp),
@@ -730,9 +811,9 @@ fun ConnectTab(
             )
         }
 
-        // 活跃会话恢复条在首页「我的设备」与「协助」页均置顶可见
+        // 活跃会话恢复条：平板/横屏已移至左上角导航轨（类似桌面端“本机被控中”）；竖屏手机保留顶部紧凑卡片
         val activeTopSession = session
-        if (devicesOnly && activeTopSession != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
+        if (devicesOnly && !isTablet && !phoneLandscape && activeTopSession != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
             item {
                 ActiveSessionCard(
                     name = activeTopSession.hostName.collectAsState().value.ifBlank { activeTopSession.directAddr ?: Code.format(activeTopSession.code) },
@@ -751,79 +832,6 @@ fun ConnectTab(
                     text = Messages.problem(ctx, (server as ServerState.Disconnected).reason) + "\n" + stringResource(R.string.lan_offline_hint),
                     onOpenSettings = if (BuildConfig.LOCK_SERVERS) null else onOpenSettings,
                 )
-            }
-        }
-
-        // 平板专属 UU 远程「无线副屏」一键扩展横幅（有电脑设备时自动展示）
-        if (devicesOnly && isTablet && primaryDesktopForExtend != null) {
-            item {
-                val hostLabel = primaryDesktopForExtend.title().ifBlank { Code.format(primaryDesktopForExtend.code) }
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = devicesMaxWidth)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.24f),
-                    ),
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f),
-                                        Color.Transparent,
-                                    ),
-                                ),
-                            )
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Monitor, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                stringResource(R.string.tablet_extend_banner_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                stringResource(R.string.tablet_extend_banner_sub).replace("{host}", hostLabel),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                if (busyCode == null && waitingCode == null) {
-                                    connect(primaryDesktopForExtend.code, monitorMode = true)
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp),
-                        ) {
-                            Icon(Icons.Outlined.Monitor, null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(stringResource(R.string.tablet_extend_banner_btn), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
             }
         }
 
@@ -1766,6 +1774,179 @@ fun ConnectTab(
                         )
                     }
                 }
+            } else if (!useGridMode) {
+                // UU 远程平板/手机默认视图：在线设备 / 离线设备 可折叠分组 + 可点击缩略图横条（点进去进入详情页）
+                fun isOnlineOrLive(d: SavedDevice): Boolean {
+                    val live = sessions.any {
+                        it.phase.value == RemoteSession.Phase.Live &&
+                            (it.code == d.code || (!d.hostKey.isNullOrBlank() && it.hostKey.equals(d.hostKey, ignoreCase = true)))
+                    }
+                    if (live) return true
+                    val st = previewEntries[app.devicePreviews.keyOf(d)]?.status
+                    return st == DevicePreviewManager.Status.ONLINE || st == DevicePreviewManager.Status.LOCKED
+                }
+                val onlineDevs = filteredDevices.filter(::isOnlineOrLive)
+                val offlineDevs = filteredDevices.filterNot(::isOnlineOrLive)
+                val uuSections = buildList {
+                    if (onlineDevs.isNotEmpty()) add(Triple("__uu_online__", R.string.devices_section_online, onlineDevs))
+                    if (offlineDevs.isNotEmpty()) add(Triple("__uu_offline__", R.string.devices_section_offline, offlineDevs))
+                }
+                uuSections.forEach { (secKey, titleRes, list) ->
+                    val collapsed = deviceQuery.isBlank() && collapsedDeviceGroups[secKey] == true
+                    item(key = "uu-sec-hdr-$secKey") {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = devicesMaxWidth)
+                                .fillMaxWidth()
+                                .clickable(enabled = deviceQuery.isBlank()) { toggleDeviceGroup(secKey) }
+                                .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "${stringResource(titleRes)} ${list.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (!collapsed) {
+                        items(list, key = { "uu-row-${it.code}" }) { d ->
+                            val liveSess = sessions.firstOrNull {
+                                it.phase.value == RemoteSession.Phase.Live &&
+                                    (it.code == d.code || (!d.hostKey.isNullOrBlank() && it.hostKey.equals(d.hostKey, ignoreCase = true)))
+                            }
+                            val preview = previewEntries[app.devicePreviews.keyOf(d)]
+                            UuDeviceListRow(
+                                d = d,
+                                isTablet = isTablet,
+                                maxWidth = devicesMaxWidth,
+                                preview = preview,
+                                liveSession = liveSess,
+                                showScreenshot = settings.devicePreview,
+                                onClick = { selectedDeviceCode = d.code },
+                            )
+                        }
+                    }
+                }
+                if (filteredSsh.isNotEmpty()) {
+                    val sshColKey = "__uu_ssh__"
+                    val sshCollapsed = deviceQuery.isBlank() && collapsedDeviceGroups[sshColKey] == true
+                    item(key = "uu-sec-hdr-ssh") {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = devicesMaxWidth)
+                                .fillMaxWidth()
+                                .clickable(enabled = deviceQuery.isBlank()) { toggleDeviceGroup(sshColKey) }
+                                .padding(start = 18.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "SSH ${filteredSsh.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                if (sshCollapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (!sshCollapsed) {
+                        item(key = "uu-ssh-body") {
+                            SettingsGroupCard(modifier = Modifier.widthIn(max = devicesMaxWidth)) {
+                                filteredSsh.forEachIndexed { idx, h ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            Modifier.padding(start = 66.dp, end = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                        )
+                                    }
+                                    val (netLabel, netBg, netFg) = sshNetColors(classifySshNetwork(h.host), isDark)
+                                    val activeCount = app.ssh.tabs.count { it.profile.id == h.id }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable { app.ssh.openTab(h) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(netBg),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Outlined.Terminal, null, tint = netFg, modifier = Modifier.size(19.dp))
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    h.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                Surface(color = netBg, shape = CircleShape) {
+                                                    Text(
+                                                        netLabel,
+                                                        color = netFg,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                                if (activeCount > 0) {
+                                                    Surface(color = if (isDark) Color(0xFF14532D) else Color(0xFFDCFCE7), shape = CircleShape) {
+                                                        Text(
+                                                            "($activeCount)",
+                                                            color = if (isDark) Color(0xFF86EFAC) else Color(0xFF15803D),
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "${h.username}@${h.host}:${h.port}",
+                                                fontFamily = Mono,
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Outlined.ChevronRight,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 val groupedDevs = LinkedHashMap<String, MutableList<SavedDevice>>()
                 val groupedSsh = LinkedHashMap<String, MutableList<SshHostProfile>>()
@@ -2525,6 +2706,646 @@ fun ConnectTab(
 }
 
 @Composable
+private fun UuDeviceListRow(
+    d: SavedDevice,
+    isTablet: Boolean,
+    maxWidth: Dp,
+    preview: DevicePreviewManager.Entry?,
+    liveSession: RemoteSession?,
+    showScreenshot: Boolean,
+    onClick: () -> Unit,
+) {
+    val isDark = LocalAirhandDark.current
+    val os = OsKind.of(d.hostOs)
+    val accent = osAccent(d.hostOs)
+    val status = when {
+        liveSession != null -> DevicePreviewManager.Status.ONLINE
+        else -> preview?.status ?: DevicePreviewManager.Status.IDLE
+    }
+    val isOnline = status == DevicePreviewManager.Status.ONLINE
+    val isLocked = status == DevicePreviewManager.Status.LOCKED
+    val thumbBmp = if (showScreenshot) preview?.bitmap else null
+    val thumbW = if (isTablet) 120.dp else 96.dp
+    val thumbH = if (isTablet) 68.dp else 54.dp
+    val ctx = LocalContext.current
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(
+            0.75.dp,
+            if (isOnline) Brand.good.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        ),
+        modifier = Modifier
+            .widthIn(max = maxWidth)
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(thumbW)
+                    .height(thumbH)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                accent.copy(alpha = if (isDark) 0.28f else 0.16f),
+                                MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ),
+                        ),
+                    ),
+            ) {
+                if (thumbBmp != null) {
+                    Image(
+                        bitmap = thumbBmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        osIcon(d.hostOs),
+                        contentDescription = null,
+                        tint = accent.copy(alpha = if (isOnline || isLocked) 0.95f else 0.55f),
+                        modifier = Modifier.align(Alignment.Center).size(24.dp),
+                    )
+                }
+                if (isOnline || isLocked) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xC20E1218),
+                        modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isLocked) Brand.warn else Brand.good),
+                            )
+                            Text(
+                                stringResource(
+                                    when {
+                                        liveSession != null -> R.string.rail_session_live
+                                        isLocked -> R.string.device_status_locked
+                                        else -> R.string.device_status_online
+                                    },
+                                ),
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    d.title().ifBlank { Code.format(d.code) },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = accent.copy(alpha = if (isDark) 0.22f else 0.12f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                osIcon(d.hostOs),
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                os.name.lowercase().replaceFirstChar { it.uppercase() },
+                                color = accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    if (!d.group.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        ) {
+                            Text(
+                                d.group.orEmpty(),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (!isOnline && !isLocked && d.lastUsed > 0L) {
+                        Text(
+                            Messages.ago(ctx, d.lastUsed),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UuDeviceDetailScreen(
+    modifier: Modifier,
+    d: SavedDevice,
+    isTablet: Boolean,
+    maxWidth: Dp,
+    preview: DevicePreviewManager.Entry?,
+    liveSession: RemoteSession?,
+    showScreenshot: Boolean,
+    canRefreshPreview: Boolean,
+    connecting: Boolean,
+    waiting: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onRefreshPreview: () -> Unit,
+    onConnect: () -> Unit,
+    onViewOnly: () -> Unit,
+    onMonitor: (() -> Unit)?,
+    onOpenSession: () -> Unit,
+    onDisconnect: () -> Unit,
+    onRename: () -> Unit,
+    onGroup: () -> Unit,
+    onUnlock: (() -> Unit)?,
+    onExplorer: (() -> Unit)?,
+    onTerminal: (() -> Unit)?,
+    onTunnel: (() -> Unit)?,
+    onPower: ((String) -> Unit)?,
+    onCopy: () -> Unit,
+    onShareQr: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val isDark = LocalAirhandDark.current
+    val accent = osAccent(d.hostOs)
+    val thumbBmp = if (showScreenshot) preview?.bitmap else null
+    val status = when {
+        liveSession != null -> DevicePreviewManager.Status.ONLINE
+        else -> preview?.status ?: DevicePreviewManager.Status.IDLE
+    }
+    val statusLabel = when (status) {
+        DevicePreviewManager.Status.ONLINE -> stringResource(R.string.device_status_online)
+        DevicePreviewManager.Status.LOCKED -> stringResource(R.string.device_status_locked)
+        else -> stringResource(R.string.device_status_offline)
+    }
+    val statusDot = when (status) {
+        DevicePreviewManager.Status.ONLINE -> Brand.good
+        DevicePreviewManager.Status.LOCKED -> Brand.warn
+        else -> Color(0xFF94A3B8)
+    }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var moreToolOpen by remember { mutableStateOf(false) }
+    val busy = connecting || waiting
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = maxWidth)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Top bar: < [● 在线] DeviceName ⋮
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF14171D),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(statusDot))
+                        Text(
+                            statusLabel,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Text(
+                    d.title().ifBlank { Code.format(d.code) },
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box {
+                    IconButton(onClick = { overflowOpen = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Outlined.MoreVert, stringResource(R.string.more))
+                    }
+                    DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                        if (canRefreshPreview) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.device_refresh_previews)) },
+                                leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
+                                onClick = { overflowOpen = false; onRefreshPreview() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.rename)) },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                            onClick = { overflowOpen = false; onRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("设置分组") },
+                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                            onClick = { overflowOpen = false; onGroup() },
+                        )
+                        if (onUnlock != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.win_unlock_title)) },
+                                leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
+                                onClick = { overflowOpen = false; onUnlock() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.copy_code)) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                            onClick = { overflowOpen = false; onCopy() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = { overflowOpen = false; onDelete() },
+                        )
+                    }
+                }
+            }
+
+            if (liveSession != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(Brand.good))
+                        Text(
+                            stringResource(R.string.session_active),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenSession,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Text(stringResource(R.string.devices_detail_enter), fontSize = 12.sp)
+                        }
+                        TextButton(
+                            onClick = onDisconnect,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Text(stringResource(R.string.disconnect), fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            // Unified rounded Hero Card: 16:9 preview stage + attached action toolbar
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = androidx.compose.foundation.BorderStroke(
+                    0.75.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .heightIn(max = if (isTablet) 320.dp else 220.dp)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        accent.copy(alpha = if (isDark) 0.28f else 0.16f),
+                                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ),
+                                ),
+                            )
+                            .clickable(enabled = !busy, onClick = onConnect),
+                    ) {
+                        if (thumbBmp != null) {
+                            Image(
+                                bitmap = thumbBmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                osIcon(d.hostOs),
+                                contentDescription = null,
+                                tint = accent.copy(alpha = 0.85f),
+                                modifier = Modifier.align(Alignment.Center).size(56.dp),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color.Transparent, Color(0x99080B10)),
+                                    ),
+                                ),
+                        )
+                        Surface(
+                            onClick = { if (!busy) onConnect() },
+                            shape = CircleShape,
+                            color = Color(0x9E0E1218),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 16.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                }
+                                Text(
+                                    if (busy) stringResource(R.string.session_connecting, d.title().ifBlank { Code.format(d.code) })
+                                    else stringResource(R.string.devices_detail_enter),
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!busy) {
+                                    Icon(
+                                        Icons.Outlined.ChevronRight,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    // Attached horizontal action bar
+                    @Composable
+                    fun RowScopeTool(
+                        icon: androidx.compose.ui.graphics.vector.ImageVector,
+                        labelRes: Int,
+                        enabled: Boolean = true,
+                        modifier: Modifier,
+                        onClick: () -> Unit,
+                    ) {
+                        Column(
+                            modifier = modifier
+                                .height(66.dp)
+                                .clickable(enabled = enabled, onClick = onClick)
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                        ) {
+                            val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                            Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+                            Text(
+                                stringResource(labelRes),
+                                color = tint,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        var hasPrev = false
+                        if (onExplorer != null) {
+                            hasPrev = true
+                            RowScopeTool(Icons.Outlined.FolderOpen, R.string.devices_detail_files, true, Modifier.weight(1f), onExplorer)
+                        }
+                        if (hasPrev) VerticalDivider(Modifier.height(34.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        hasPrev = true
+                        RowScopeTool(Icons.Outlined.Visibility, R.string.devices_detail_watch, !busy, Modifier.weight(1f), onViewOnly)
+                        if (onTerminal != null) {
+                            VerticalDivider(Modifier.height(34.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            RowScopeTool(Icons.Outlined.Terminal, R.string.devices_detail_terminal, !busy, Modifier.weight(1f), onTerminal)
+                        }
+                        if (onTunnel != null) {
+                            VerticalDivider(Modifier.height(34.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            RowScopeTool(Icons.Outlined.Router, R.string.devices_detail_tunnel, !busy, Modifier.weight(1f), onTunnel)
+                        }
+                        VerticalDivider(Modifier.height(34.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Box(Modifier.weight(0.9f)) {
+                            RowScopeTool(Icons.Outlined.GridView, R.string.devices_detail_more, true, Modifier.fillMaxWidth()) {
+                                moreToolOpen = true
+                            }
+                            DropdownMenu(expanded = moreToolOpen, onDismissRequest = { moreToolOpen = false }) {
+                                if (onMonitor != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.tablet_extend_banner_title)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Monitor, null) },
+                                        onClick = { moreToolOpen = false; onMonitor() },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.qr_share)) },
+                                    leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
+                                    onClick = { moreToolOpen = false; onShareQr() },
+                                )
+                                if (onPower != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.power_lock)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Lock, null) },
+                                        onClick = { moreToolOpen = false; onPower("lock") },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.power_sleep)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Bedtime, null) },
+                                        onClick = { moreToolOpen = false; onPower("sleep") },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.power_restart)) },
+                                        leadingIcon = { Icon(Icons.Outlined.RestartAlt, null) },
+                                        onClick = { moreToolOpen = false; onPower("restart") },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.power_shutdown), color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
+                                        onClick = { moreToolOpen = false; onPower("shutdown") },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.rename)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                    onClick = { moreToolOpen = false; onRename() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = { moreToolOpen = false; onDelete() },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!error.isNullOrBlank()) {
+                Text(
+                    error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+
+            // Bottom Quick Actions & Info Card
+            Text(
+                stringResource(R.string.devices_detail_quick),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = androidx.compose.foundation.BorderStroke(
+                    0.75.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onMonitor != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = onMonitor,
+                                leadingIcon = { Icon(Icons.Outlined.Monitor, null, Modifier.size(16.dp)) },
+                                label = { Text(stringResource(R.string.tablet_extend_banner_btn)) },
+                            )
+                        }
+                        FilterChip(
+                            selected = false,
+                            onClick = onShareQr,
+                            leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp)) },
+                            label = { Text(stringResource(R.string.qr_share)) },
+                        )
+                        if (onUnlock != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = onUnlock,
+                                leadingIcon = { Icon(Icons.Outlined.LockOpen, null, Modifier.size(16.dp)) },
+                                label = { Text(stringResource(R.string.win_unlock_title)) },
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        Text(
+                            d.hostOs.ifBlank { "—" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (d.lastUsed > 0L) {
+                            Text(
+                                Messages.ago(ctx, d.lastUsed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActiveSessionCard(
     name: String,
     os: String,
@@ -2534,27 +3355,41 @@ private fun ActiveSessionCard(
     onDisconnect: () -> Unit,
     maxWidth: Dp = ContentMaxWidth,
 ) {
-    Card(
+    Surface(
         onClick = onOpen,
         modifier = Modifier
             .widthIn(max = maxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        shadowElevation = 2.dp,
     ) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OsAvatar(os, 40.dp)
-            Spacer(Modifier.width(12.dp))
+        Row(
+            Modifier
+                .background(Brush.linearGradient(listOf(Color(0xFF1565F0), Color(0xFF00B8A9))))
+                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val stats by session.stats.collectAsState()
                 val status = stringResource(if (monitorMode) R.string.monitor_active else R.string.session_active)
                 val link = stats?.takeIf { it.width > 0 }?.let { stringResource(pathLabelRes(it)) }
                 val latency = stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) }
-                Text(listOfNotNull(status, link, latency).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    listOfNotNull(status, link, latency).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
+            TextButton(onClick = onDisconnect) {
+                Text(stringResource(R.string.disconnect), color = Color.White)
+            }
         }
     }
 }
