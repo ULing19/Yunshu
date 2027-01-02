@@ -1,15 +1,22 @@
 package app.airhand.android.ui.phone
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,27 +39,45 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -87,6 +112,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -103,9 +129,14 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.ScanDropClient
 import app.airhand.android.core.TransferHistory
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.ui.AndroidPreviewKind
+import app.airhand.android.ui.AndroidPreviewState
 import app.airhand.android.ui.FS_CHUNK
+import app.airhand.android.ui.FilePreviewOverlay
 import app.airhand.android.ui.FilePropertiesDialog
 import app.airhand.android.ui.FileSortMode
+import app.airhand.android.ui.PREVIEW_MEDIA_LIMIT
+import app.airhand.android.ui.PREVIEW_TEXT_LIMIT
 import app.airhand.android.ui.RemoteFsEntry
 import app.airhand.android.ui.RemoteFsRoot
 import app.airhand.android.ui.ToolLinkHandle
@@ -120,8 +151,10 @@ import app.airhand.android.ui.fsSortLabel
 import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.joinPath
 import app.airhand.android.ui.localizedFsRootLabel
+import app.airhand.android.ui.previewKindFor
 import app.airhand.android.ui.sortFsEntries
 import app.airhand.android.ui.theme.Brand
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -240,8 +273,41 @@ private class PaneState {
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var sortMode by mutableStateOf(FileSortMode.MTIME_DESC)
+    var batchMode by mutableStateOf(false)
+    var showHidden by mutableStateOf(false)
+    var searchOpen by mutableStateOf(false)
+    var searchQuery by mutableStateOf("")
     var loadGen: Int = 0
     val selected = mutableStateMapOf<String, RemoteFsEntry>()
+    val backStack = mutableStateListOf<String>()
+}
+
+private fun fileEntryVisual(name: String, isDir: Boolean, isDrive: Boolean = false): Pair<ImageVector, Color> {
+    if (isDrive) return Icons.Outlined.Storage to Color(0xFF64748B)
+    if (isDir) {
+        val low = name.trim().lowercase()
+        return when (low) {
+            "pictures", "photos", "dcim", "图片", "相册" -> Icons.Outlined.PhotoLibrary to Color(0xFF2AA87E)
+            "videos", "movies", "视频", "影片" -> Icons.Outlined.VideoLibrary to Color(0xFFDF5E63)
+            "music", "音乐" -> Icons.Outlined.LibraryMusic to Color(0xFF8B68D6)
+            "download", "downloads", "下载" -> Icons.Outlined.Download to Color(0xFF3E83E3)
+            "documents", "my documents", "文档", "我的文档" -> Icons.Outlined.Description to Color(0xFF4F8DE8)
+            else -> Icons.Outlined.Folder to Color(0xFFEDA632)
+        }
+    }
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "ico" -> Icons.Outlined.Image to Color(0xFF1DA69A)
+        "mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v" -> Icons.Outlined.Movie to Color(0xFF7B61D9)
+        "mp3", "wav", "flac", "aac", "ogg", "m4a", "opus" -> Icons.Outlined.AudioFile to Color(0xFFD65C9B)
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso" -> Icons.Outlined.FolderZip to Color(0xFFD99430)
+        "pdf" -> Icons.Outlined.PictureAsPdf to Color(0xFFE04B4E)
+        "kt", "kts", "java", "ts", "tsx", "js", "jsx", "py", "rs", "go", "c", "h", "cpp", "cs", "html", "css", "json", "xml", "yaml", "yml", "sql", "sh", "ps1" ->
+            Icons.Outlined.Code to Color(0xFF4B607C)
+        "txt", "md", "log", "csv", "ini", "conf", "doc", "docx" -> Icons.Outlined.Article to Color(0xFF3B7DD6)
+        "apk", "exe", "msi", "dmg", "deb" -> Icons.Outlined.Inventory2 to Color(0xFF2C82C9)
+        else -> Icons.Outlined.Description to Color(0xFF8C9AAE)
+    }
 }
 
 private fun formatShortDate(ms: Long?): String {
@@ -475,6 +541,10 @@ internal fun DualPaneFileBrowser(
         state.roots = emptyList()
         state.cwd = ""
         state.selected.clear()
+        state.backStack.clear()
+        state.searchQuery = ""
+        state.searchOpen = false
+        state.batchMode = false
         state.error = null
         if (id.isBlank()) {
             state.loading = false
@@ -675,6 +745,188 @@ internal fun DualPaneFileBrowser(
         }
     }
 
+    var previewTuple by remember { mutableStateOf<Triple<Int, FsBridge, AndroidPreviewState>?>(null) }
+
+    suspend fun readBridgeBytes(
+        bridge: FsBridge,
+        entry: RemoteFsEntry,
+        maxBytes: Long?,
+        onProgress: (Long, Long) -> Unit,
+    ): Triple<ByteArray, Long, Boolean> = withContext(Dispatchers.IO) {
+        if (bridge.id == LOCAL_ID && entry.path.startsWith("/")) {
+            val file = File(entry.path)
+            if (file.isFile) {
+                val total = file.length()
+                val limit = maxBytes ?: total
+                val toRead = minOf(total, limit).toInt()
+                val buf = ByteArray(toRead)
+                RandomAccessFile(file, "r").use { raf ->
+                    var read = 0
+                    while (read < toRead) {
+                        val n = raf.read(buf, read, toRead - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    val actual = if (read == toRead) buf else buf.copyOf(read)
+                    onProgress(actual.size.toLong(), total)
+                    return@withContext Triple(actual, total, actual.size.toLong() < total)
+                }
+            }
+        }
+        val bos = ByteArrayOutputStream()
+        var off = 0L
+        var total = entry.size
+        var truncated = false
+        while (true) {
+            val want = if (maxBytes != null) minOf(bridge.chunkSize.toLong(), maxBytes - off).toInt() else bridge.chunkSize
+            if (want <= 0) {
+                truncated = off < total
+                break
+            }
+            val rd = bridge.call(
+                JSONObject().put("op", "read").put("path", entry.path).put("offset", off).put("len", want),
+            )
+            if (rd.optString("kind") == "err") error(rd.optString("message", "read error"))
+            total = rd.optLong("total", total)
+            val b64 = rd.optString("data", "")
+            val chunk = if (b64.isNotEmpty()) Base64.decode(b64, Base64.DEFAULT) else ByteArray(0)
+            if (chunk.isNotEmpty()) {
+                bos.write(chunk)
+                off += chunk.size
+            }
+            onProgress(off, total)
+            if (rd.optBoolean("eof") || chunk.isEmpty()) break
+            if (maxBytes != null && off >= maxBytes) {
+                truncated = off < total
+                break
+            }
+        }
+        Triple(bos.toByteArray(), total, truncated)
+    }
+
+    fun downloadBridgeEntry(bridge: FsBridge, entry: RemoteFsEntry, openAfter: Boolean) {
+        scope.launch {
+            runCatching {
+                if (bridge.id == LOCAL_ID && entry.path.startsWith("/")) {
+                    val uri = Uri.fromFile(File(entry.path)).toString()
+                    if (openAfter && !ClipFiles.openUri(ctx, uri)) {
+                        Toast.makeText(ctx, R.string.transfer_cannot_open, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+                Toast.makeText(ctx, entry.name, Toast.LENGTH_SHORT).show()
+                val (bytes, _, _) = readBridgeBytes(bridge, entry, maxBytes = null) { _, _ -> }
+                val uri = withContext(Dispatchers.IO) {
+                    ClipFiles.saveStreamToDownloads(ctx, emptyList(), entry.name) { it.write(bytes) }
+                } ?: error("save failed")
+                Toast.makeText(ctx, ctx.getString(R.string.explorer_downloaded, entry.name), Toast.LENGTH_SHORT).show()
+                if (openAfter && !ClipFiles.openUri(ctx, uri.toString())) {
+                    Toast.makeText(ctx, R.string.transfer_cannot_open, Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure {
+                Toast.makeText(ctx, it.message ?: "download failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun openBridgePreview(side: Int, bridge: FsBridge, entry: RemoteFsEntry) {
+        val kind = previewKindFor(entry.name)
+        if (kind == null || kind == AndroidPreviewKind.MEDIA) {
+            downloadBridgeEntry(bridge, entry, openAfter = true)
+            return
+        }
+        val limit = if (kind == AndroidPreviewKind.TEXT) PREVIEW_TEXT_LIMIT else PREVIEW_MEDIA_LIMIT
+        if (kind != AndroidPreviewKind.TEXT && entry.size > limit) {
+            previewTuple = Triple(side, bridge, AndroidPreviewState.Error(entry, ctx.getString(R.string.explorer_preview_too_large, fmtSize(limit))))
+            return
+        }
+        previewTuple = Triple(side, bridge, AndroidPreviewState.Loading(entry, "0%"))
+        scope.launch {
+            runCatching {
+                val (bytes, _, truncated) = readBridgeBytes(bridge, entry, maxBytes = limit) { done, total ->
+                    val pct = if (total > 0) ((done * 100L) / total).toInt().coerceIn(0, 100) else 100
+                    scope.launch(Dispatchers.Main) {
+                        val cur = previewTuple
+                        if (cur != null && cur.third is AndroidPreviewState.Loading) {
+                            previewTuple = Triple(side, bridge, AndroidPreviewState.Loading(entry, "$pct%"))
+                        }
+                    }
+                }
+                val doc: AndroidPreviewState = when (kind) {
+                    AndroidPreviewKind.TEXT -> AndroidPreviewState.TextDoc(entry, String(bytes, Charsets.UTF_8), truncated)
+                    AndroidPreviewKind.IMAGE -> {
+                        val bmp = withContext(Dispatchers.Default) {
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        } ?: error("decode image failed")
+                        AndroidPreviewState.ImageDoc(entry, bmp)
+                    }
+                    AndroidPreviewKind.PDF -> {
+                        val pages = withContext(Dispatchers.IO) {
+                            val tmp = File(ctx.cacheDir, "airhand_dp_preview_${System.currentTimeMillis()}.pdf")
+                            try {
+                                tmp.writeBytes(bytes)
+                                val pfd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+                                pfd.use { fd ->
+                                    PdfRenderer(fd).use { renderer ->
+                                        val count = minOf(renderer.pageCount, 20)
+                                        (0 until count).map { idx ->
+                                            renderer.openPage(idx).use { page ->
+                                                val scale = (1080f / page.width.coerceAtLeast(1)).coerceIn(1f, 2f)
+                                                val w = (page.width * scale).toInt().coerceAtLeast(1)
+                                                val hPx = (page.height * scale).toInt().coerceAtLeast(1)
+                                                val bmp = Bitmap.createBitmap(w, hPx, Bitmap.Config.ARGB_8888)
+                                                bmp.eraseColor(AndroidColor.WHITE)
+                                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                bmp
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                tmp.delete()
+                            }
+                        }
+                        AndroidPreviewState.PdfDoc(entry, pages)
+                    }
+                    AndroidPreviewKind.MEDIA -> error("unreachable")
+                }
+                previewTuple = Triple(side, bridge, doc)
+            }.onFailure {
+                previewTuple = Triple(side, bridge, AndroidPreviewState.Error(entry, it.message ?: "preview failed"))
+            }
+        }
+    }
+
+    fun enqueueSingle(fromSide: Int, entry: RemoteFsEntry) {
+        val src = if (fromSide == 0) leftState else rightState
+        val dst = if (fromSide == 0) rightState else leftState
+        val dstSide = if (fromSide == 0) 1 else 0
+        val srcBridge = src.bridge ?: return
+        val dstBridge = dst.bridge ?: return
+        if (dst.cwd.isBlank()) {
+            Toast.makeText(ctx, R.string.dp_need_dest_path, Toast.LENGTH_SHORT).show()
+            return
+        }
+        tasks.add(
+            0,
+            DualTransferTask(
+                name = entry.name,
+                isDir = entry.isDir,
+                srcId = srcBridge.id,
+                srcLabel = srcBridge.label,
+                srcPath = entry.path,
+                srcSep = srcBridge.sep,
+                dstId = dstBridge.id,
+                dstLabel = dstBridge.label,
+                dstPath = joinPath(dst.cwd, entry.name, dstBridge.sep),
+                dstSep = dstBridge.sep,
+                totalBytes = entry.size,
+                targetSide = dstSide,
+            ),
+        )
+        pumpQueue()
+    }
+
     fun enqueueFrom(fromSide: Int) {
         val src = if (fromSide == 0) leftState else rightState
         val dst = if (fromSide == 0) rightState else leftState
@@ -852,7 +1104,21 @@ internal fun DualPaneFileBrowser(
                     selectedId = leftId,
                     onSelectId = { leftId = it },
                     state = leftState,
-                    onNavigate = { p -> leftState.bridge?.let { b -> scope.launch { loadDir(leftState, b, p) } } },
+                    onNavigate = { p ->
+                        val b = leftState.bridge ?: return@FilePaneCard
+                        if (p != leftState.cwd && leftState.backStack.lastOrNull() != leftState.cwd) {
+                            leftState.backStack.add(leftState.cwd)
+                            if (leftState.backStack.size > 25) leftState.backStack.removeAt(0)
+                        }
+                        scope.launch { loadDir(leftState, b, p) }
+                    },
+                    onBack = {
+                        val b = leftState.bridge ?: return@FilePaneCard
+                        if (leftState.backStack.isNotEmpty()) {
+                            val prev = leftState.backStack.removeAt(leftState.backStack.lastIndex)
+                            scope.launch { loadDir(leftState, b, prev) }
+                        }
+                    },
                     onRefresh = {
                         scope.launch {
                             val b = leftState.bridge
@@ -860,6 +1126,8 @@ internal fun DualPaneFileBrowser(
                             else initPane(leftState, leftId, reconnect = true)
                         }
                     },
+                    onPreview = { e -> leftState.bridge?.let { b -> openBridgePreview(0, b, e) } },
+                    onSendOne = { e -> enqueueSingle(0, e) },
                     onSendSelected = { enqueueFrom(0) },
                     canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
                     modifier = Modifier.weight(1f).height(paneHeight),
@@ -880,7 +1148,21 @@ internal fun DualPaneFileBrowser(
                     selectedId = rightId,
                     onSelectId = { rightId = it },
                     state = rightState,
-                    onNavigate = { p -> rightState.bridge?.let { b -> scope.launch { loadDir(rightState, b, p) } } },
+                    onNavigate = { p ->
+                        val b = rightState.bridge ?: return@FilePaneCard
+                        if (p != rightState.cwd && rightState.backStack.lastOrNull() != rightState.cwd) {
+                            rightState.backStack.add(rightState.cwd)
+                            if (rightState.backStack.size > 25) rightState.backStack.removeAt(0)
+                        }
+                        scope.launch { loadDir(rightState, b, p) }
+                    },
+                    onBack = {
+                        val b = rightState.bridge ?: return@FilePaneCard
+                        if (rightState.backStack.isNotEmpty()) {
+                            val prev = rightState.backStack.removeAt(rightState.backStack.lastIndex)
+                            scope.launch { loadDir(rightState, b, prev) }
+                        }
+                    },
                     onRefresh = {
                         scope.launch {
                             val b = rightState.bridge
@@ -888,6 +1170,8 @@ internal fun DualPaneFileBrowser(
                             else initPane(rightState, rightId, reconnect = true)
                         }
                     },
+                    onPreview = { e -> rightState.bridge?.let { b -> openBridgePreview(1, b, e) } },
+                    onSendOne = { e -> enqueueSingle(1, e) },
                     onSendSelected = { enqueueFrom(1) },
                     canSend = leftState.bridge != null && rightState.bridge != null && leftState.cwd.isNotBlank(),
                     modifier = Modifier.weight(1f).height(paneHeight),
@@ -911,7 +1195,21 @@ internal fun DualPaneFileBrowser(
                     selectedId = leftId,
                     onSelectId = { leftId = it },
                     state = leftState,
-                    onNavigate = { p -> leftState.bridge?.let { b -> scope.launch { loadDir(leftState, b, p) } } },
+                    onNavigate = { p ->
+                        val b = leftState.bridge ?: return@FilePaneCard
+                        if (p != leftState.cwd && leftState.backStack.lastOrNull() != leftState.cwd) {
+                            leftState.backStack.add(leftState.cwd)
+                            if (leftState.backStack.size > 25) leftState.backStack.removeAt(0)
+                        }
+                        scope.launch { loadDir(leftState, b, p) }
+                    },
+                    onBack = {
+                        val b = leftState.bridge ?: return@FilePaneCard
+                        if (leftState.backStack.isNotEmpty()) {
+                            val prev = leftState.backStack.removeAt(leftState.backStack.lastIndex)
+                            scope.launch { loadDir(leftState, b, prev) }
+                        }
+                    },
                     onRefresh = {
                         scope.launch {
                             val b = leftState.bridge
@@ -919,6 +1217,8 @@ internal fun DualPaneFileBrowser(
                             else initPane(leftState, leftId, reconnect = true)
                         }
                     },
+                    onPreview = { e -> leftState.bridge?.let { b -> openBridgePreview(0, b, e) } },
+                    onSendOne = { e -> enqueueSingle(0, e) },
                     onSendSelected = { enqueueFrom(0) },
                     canSend = leftState.bridge != null && rightState.bridge != null && rightState.cwd.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(paneHeight),
@@ -930,7 +1230,21 @@ internal fun DualPaneFileBrowser(
                     selectedId = rightId,
                     onSelectId = { rightId = it },
                     state = rightState,
-                    onNavigate = { p -> rightState.bridge?.let { b -> scope.launch { loadDir(rightState, b, p) } } },
+                    onNavigate = { p ->
+                        val b = rightState.bridge ?: return@FilePaneCard
+                        if (p != rightState.cwd && rightState.backStack.lastOrNull() != rightState.cwd) {
+                            rightState.backStack.add(rightState.cwd)
+                            if (rightState.backStack.size > 25) rightState.backStack.removeAt(0)
+                        }
+                        scope.launch { loadDir(rightState, b, p) }
+                    },
+                    onBack = {
+                        val b = rightState.bridge ?: return@FilePaneCard
+                        if (rightState.backStack.isNotEmpty()) {
+                            val prev = rightState.backStack.removeAt(rightState.backStack.lastIndex)
+                            scope.launch { loadDir(rightState, b, prev) }
+                        }
+                    },
                     onRefresh = {
                         scope.launch {
                             val b = rightState.bridge
@@ -938,6 +1252,8 @@ internal fun DualPaneFileBrowser(
                             else initPane(rightState, rightId, reconnect = true)
                         }
                     },
+                    onPreview = { e -> rightState.bridge?.let { b -> openBridgePreview(1, b, e) } },
+                    onSendOne = { e -> enqueueSingle(1, e) },
                     onSendSelected = { enqueueFrom(1) },
                     canSend = leftState.bridge != null && rightState.bridge != null && leftState.cwd.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(paneHeight),
@@ -994,7 +1310,11 @@ internal fun DualPaneFileBrowser(
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text(stringResource(R.string.dp_pause_all), style = MaterialTheme.typography.labelSmall) }
+                    ) {
+                        Icon(Icons.Outlined.Pause, null, Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.dp_pause_all), style = MaterialTheme.typography.labelSmall)
+                    }
                     TextButton(
                         onClick = {
                             var any = false
@@ -1009,7 +1329,11 @@ internal fun DualPaneFileBrowser(
                             if (any) pumpQueue()
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text(stringResource(R.string.dp_resume_all), style = MaterialTheme.typography.labelSmall) }
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, null, Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.dp_resume_all), style = MaterialTheme.typography.labelSmall)
+                    }
                     TextButton(
                         onClick = {
                             tasks.forEach { tk ->
@@ -1020,7 +1344,11 @@ internal fun DualPaneFileBrowser(
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text(stringResource(R.string.dp_cancel_all), style = MaterialTheme.typography.labelSmall) }
+                    ) {
+                        Icon(Icons.Outlined.Close, null, Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.dp_cancel_all), style = MaterialTheme.typography.labelSmall)
+                    }
                     Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = {
@@ -1028,7 +1356,11 @@ internal fun DualPaneFileBrowser(
                             TransferHistory.clear()
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text(stringResource(R.string.dp_clear_done), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.dp_clear_done), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
 
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -1095,11 +1427,13 @@ internal fun DualPaneFileBrowser(
                                 tk.totalBytes > 0L -> (tk.transferredBytes.toFloat() / tk.totalBytes.toFloat()).coerceIn(0f, 1f)
                                 else -> 0f
                             }
+                            val (tkIcon, tkTint) = fileEntryVisual(tk.name, tk.isDir)
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                Icon(tkIcon, null, tint = tkTint, modifier = Modifier.size(18.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(tk.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
@@ -1166,6 +1500,31 @@ internal fun DualPaneFileBrowser(
             }
         }
     }
+
+    previewTuple?.let { (side, bridge, pState) ->
+        val entry = when (pState) {
+            is AndroidPreviewState.Loading -> pState.entry
+            is AndroidPreviewState.TextDoc -> pState.entry
+            is AndroidPreviewState.ImageDoc -> pState.entry
+            is AndroidPreviewState.PdfDoc -> pState.entry
+            is AndroidPreviewState.Error -> pState.entry
+        }
+        val other = if (side == 0) rightState else leftState
+        val canSendOther = other.bridge != null && other.cwd.isNotBlank() && !entry.isDir
+        FilePreviewOverlay(
+            state = pState,
+            onCopyText = { text ->
+                app.clipboard.write(text)
+                Toast.makeText(ctx, R.string.copied, Toast.LENGTH_SHORT).show()
+            },
+            onSendToOther = if (canSendOther) ({
+                enqueueSingle(side, entry)
+                previewTuple = null
+            }) else null,
+            onDownloadOpen = { downloadBridgeEntry(bridge, entry, openAfter = true) },
+            onDismiss = { previewTuple = null },
+        )
+    }
 }
 
 @Composable
@@ -1211,6 +1570,7 @@ private fun InlineOfferRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FilePaneCard(
     side: Int,
@@ -1219,7 +1579,10 @@ private fun FilePaneCard(
     onSelectId: (String) -> Unit,
     state: PaneState,
     onNavigate: (String) -> Unit,
+    onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onPreview: (RemoteFsEntry) -> Unit,
+    onSendOne: (RemoteFsEntry) -> Unit,
     onSendSelected: () -> Unit,
     canSend: Boolean,
     modifier: Modifier = Modifier,
@@ -1230,10 +1593,15 @@ private fun FilePaneCard(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var mkdirOpen by remember { mutableStateOf(false) }
     var mkdirName by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<RemoteFsEntry?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<RemoteFsEntry?>(null) }
+    var rowMenuPath by remember { mutableStateOf<String?>(null) }
     var inspecting by remember { mutableStateOf<Pair<RemoteFsEntry, Boolean>?>(null) }
     val currentEp = endpoints.firstOrNull { it.id == selectedId }
     val isRootView = state.cwd.isBlank()
     val rootEntries = if (isRootView && state.roots.isNotEmpty()) {
+        val q = state.searchQuery.trim().lowercase()
         state.roots.map { r ->
             RemoteFsEntry(
                 name = localizedFsRootLabel(r.kind, r.label),
@@ -1243,12 +1611,17 @@ private fun FilePaneCard(
                 mtime = null,
                 ctime = null,
             ) to (r.kind == "drive")
-        }
+        }.filter { q.isEmpty() || it.first.name.lowercase().contains(q) }
     } else {
         null
     }
-    val sortedEntries = remember(state.entries, state.sortMode) {
-        sortFsEntries(state.entries, state.sortMode)
+    val sortedEntries = remember(state.entries, state.sortMode, state.showHidden, state.searchQuery) {
+        val q = state.searchQuery.trim().lowercase()
+        val filtered = state.entries.filter { e ->
+            (state.showHidden || !e.name.startsWith(".")) &&
+                (q.isEmpty() || e.name.lowercase().contains(q))
+        }
+        sortFsEntries(filtered, state.sortMode)
     }
     val displayCount = rootEntries?.size ?: sortedEntries.size
 
@@ -1413,6 +1786,11 @@ private fun FilePaneCard(
                     }
                 }
                 IconButton(
+                    onClick = onBack,
+                    enabled = state.bridge != null && state.backStack.isNotEmpty(),
+                    modifier = Modifier.size(28.dp),
+                ) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.dp_back), Modifier.size(16.dp)) }
+                IconButton(
                     onClick = {
                         val c = state.cwd
                         if (c.isNotBlank()) {
@@ -1423,16 +1801,43 @@ private fun FilePaneCard(
                         }
                     },
                     enabled = state.cwd.isNotBlank(),
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(28.dp),
                 ) { Icon(Icons.Outlined.ArrowUpward, null, Modifier.size(16.dp)) }
-                IconButton(onClick = { onNavigate("") }, enabled = state.bridge != null, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp))
+                IconButton(onClick = { onNavigate("") }, enabled = state.bridge != null, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Outlined.Computer, stringResource(R.string.dp_root_dir), Modifier.size(16.dp))
+                }
+                IconButton(
+                    onClick = { state.searchOpen = !state.searchOpen; if (!state.searchOpen) state.searchQuery = "" },
+                    enabled = state.bridge != null,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.Search,
+                        stringResource(R.string.dp_search_placeholder),
+                        tint = if (state.searchOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        state.batchMode = !state.batchMode
+                        if (!state.batchMode) state.selected.clear()
+                    },
+                    enabled = state.bridge != null && !isRootView,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.DoneAll,
+                        stringResource(if (state.batchMode) R.string.dp_batch_done else R.string.dp_batch_select),
+                        tint = if (state.batchMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
                 Box {
                     IconButton(
                         onClick = { sortMenuOpen = true },
                         enabled = state.bridge != null && !isRootView,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(28.dp),
                     ) {
                         Icon(Icons.Outlined.SwapVert, stringResource(R.string.fs_sort_title), Modifier.size(16.dp))
                     }
@@ -1452,16 +1857,90 @@ private fun FilePaneCard(
                                 },
                             )
                         }
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    if (state.showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                    null,
+                                    Modifier.size(18.dp),
+                                )
+                            },
+                            text = { Text(stringResource(R.string.dp_show_hidden)) },
+                            trailingIcon = if (state.showHidden) {
+                                { Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            onClick = {
+                                state.showHidden = !state.showHidden
+                                sortMenuOpen = false
+                            },
+                        )
                     }
                 }
-                IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onRefresh, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
                 }
                 IconButton(
                     onClick = { mkdirName = ""; mkdirOpen = true },
                     enabled = state.bridge != null && state.cwd.isNotBlank(),
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(28.dp),
                 ) { Icon(Icons.Outlined.CreateNewFolder, null, Modifier.size(16.dp)) }
+            }
+
+            if (state.searchOpen) {
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = { state.searchQuery = it },
+                    placeholder = { Text(stringResource(R.string.dp_search_placeholder), style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    trailingIcon = if (state.searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { state.searchQuery = "" }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Outlined.Close, null, Modifier.size(14.dp))
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+
+            if (state.batchMode && !isRootView) {
+                val allSelected = sortedEntries.isNotEmpty() && sortedEntries.all { state.selected.containsKey(it.path) }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.dp_selected_count, state.selected.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            if (allSelected) state.selected.clear()
+                            else sortedEntries.forEach { state.selected[it.path] = it }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text(stringResource(if (allSelected) R.string.dp_clear_selection else R.string.dp_select_all), style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = {
+                            state.batchMode = false
+                            state.selected.clear()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text(stringResource(R.string.dp_batch_done), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
             // Path bar
@@ -1558,6 +2037,7 @@ private fun FilePaneCard(
                     rootEntries != null -> {
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(rootEntries, key = { "${it.second}:${it.first.path}" }) { (entry, isDrive) ->
+                                val (rIcon, rTint) = fileEntryVisual(entry.name, isDir = true, isDrive = isDrive)
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -1565,12 +2045,7 @@ private fun FilePaneCard(
                                         .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        if (isDrive) Icons.Outlined.Storage else Icons.Outlined.Folder,
-                                        null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                    Icon(rIcon, null, tint = rTint, modifier = Modifier.size(19.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
@@ -1614,34 +2089,41 @@ private fun FilePaneCard(
                                     if (isNotEmpty()) append(" · ")
                                     append(tail)
                                 }
+                                val (entryIcon, entryTint) = fileEntryVisual(entry.name, entry.isDir)
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            if (entry.isDir) onNavigate(entry.path)
-                                            else {
-                                                if (checked) state.selected.remove(entry.path)
-                                                else state.selected[entry.path] = entry
-                                            }
-                                        }
-                                        .padding(start = 4.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (state.batchMode) {
+                                                    if (checked) state.selected.remove(entry.path)
+                                                    else state.selected[entry.path] = entry
+                                                } else if (entry.isDir) {
+                                                    onNavigate(entry.path)
+                                                } else {
+                                                    onPreview(entry)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                state.batchMode = true
+                                                state.selected[entry.path] = entry
+                                            },
+                                        )
+                                        .padding(start = if (state.batchMode) 4.dp else 10.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { on ->
-                                            if (on) state.selected[entry.path] = entry
-                                            else state.selected.remove(entry.path)
-                                        },
-                                        modifier = Modifier.size(32.dp),
-                                    )
-                                    Icon(
-                                        if (entry.isDir) Icons.Outlined.Folder else Icons.Outlined.Description,
-                                        null,
-                                        tint = if (entry.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
+                                    if (state.batchMode) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { on ->
+                                                if (on) state.selected[entry.path] = entry
+                                                else state.selected.remove(entry.path)
+                                            },
+                                            modifier = Modifier.size(32.dp),
+                                        )
+                                    }
+                                    Icon(entryIcon, null, tint = entryTint, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(7.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             entry.name,
@@ -1657,16 +2139,56 @@ private fun FilePaneCard(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { inspecting = entry to false },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Info,
-                                            stringResource(R.string.fs_props_action),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp),
-                                        )
+                                    Box {
+                                        IconButton(
+                                            onClick = { rowMenuPath = entry.path },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.MoreVert,
+                                                stringResource(R.string.more),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = rowMenuPath == entry.path,
+                                            onDismissRequest = { rowMenuPath = null },
+                                        ) {
+                                            if (!entry.isDir) {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(Icons.Outlined.Visibility, null, Modifier.size(18.dp)) },
+                                                    text = { Text(stringResource(R.string.explorer_preview)) },
+                                                    onClick = { rowMenuPath = null; onPreview(entry) },
+                                                )
+                                            }
+                                            if (canSend) {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null, Modifier.size(18.dp)) },
+                                                    text = { Text(stringResource(R.string.dp_send_to_other)) },
+                                                    onClick = { rowMenuPath = null; onSendOne(entry) },
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)) },
+                                                text = { Text(stringResource(R.string.explorer_rename)) },
+                                                onClick = {
+                                                    rowMenuPath = null
+                                                    renameDraft = entry.name
+                                                    renaming = entry
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) },
+                                                text = { Text(stringResource(R.string.explorer_delete), color = MaterialTheme.colorScheme.error) },
+                                                onClick = { rowMenuPath = null; deleting = entry },
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Outlined.Info, null, Modifier.size(18.dp)) },
+                                                text = { Text(stringResource(R.string.fs_props_action)) },
+                                                onClick = { rowMenuPath = null; inspecting = entry to false },
+                                            )
+                                        }
                                     }
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -1757,6 +2279,66 @@ private fun FilePaneCard(
                 }) { Text(stringResource(R.string.save)) }
             },
             dismissButton = { TextButton(onClick = { mkdirOpen = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    renaming?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(R.string.explorer_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = renameDraft.trim()
+                    renaming = null
+                    val b = state.bridge ?: return@TextButton
+                    if (next.isNotEmpty() && next != entry.name) {
+                        scope.launch {
+                            val base = state.cwd.ifBlank { entry.path.substringBeforeLast(b.sep, "") }
+                            val r = b.call(
+                                JSONObject().put("op", "rename").put("from", entry.path).put("to", joinPath(base, next, b.sep)),
+                            )
+                            if (r.optString("kind") == "err") {
+                                Toast.makeText(ctx, r.optString("message"), Toast.LENGTH_SHORT).show()
+                            } else {
+                                onRefresh()
+                            }
+                        }
+                    }
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    deleting?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.explorer_delete)) },
+            text = { Text(stringResource(R.string.explorer_delete_confirm, entry.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    val b = state.bridge ?: return@TextButton
+                    scope.launch {
+                        val r = b.call(JSONObject().put("op", "delete").put("path", entry.path))
+                        if (r.optString("kind") == "err") {
+                            Toast.makeText(ctx, r.optString("message"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            state.selected.remove(entry.path)
+                            onRefresh()
+                        }
+                    }
+                }) { Text(stringResource(R.string.explorer_delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }

@@ -31,25 +31,34 @@ import { ConnectView, loadPinnedKeys, MyDevices, togglePinnedKey } from "./Conne
 import { DeviceArtwork, inferDeviceKind } from "./DeviceArtwork";
 import { IosScreenShare } from "./IosScreenShare";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
+import { RemoteTunnelModal } from "./RemoteTunnelModal";
+import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
 import { useSshStore } from "../lib/sshClient";
 import {
+  IconAssist,
   IconBolt,
   IconChevron,
   IconClose,
   IconCloud,
+  IconDevices,
   IconDrop,
+  IconDualPane,
   IconEye,
-  IconFolder,
   IconGrid,
   IconMonitor,
+  IconPlug,
   IconPopOut,
   IconQr,
+  IconScreenShare,
   IconSearch,
   IconServer,
   IconSettings,
-  IconShield,
+  IconSliders,
   IconStar,
+  IconTransfer,
+  IconUserCircle,
 } from "./Icons";
+import { SidebarDeviceIcon, SidebarNavBadgeIcon, type SidebarDeviceOs } from "./FileIcons";
 import { Logo } from "./Logo";
 
 type SidebarMode = "expanded" | "compact" | "hidden";
@@ -126,10 +135,20 @@ export function DesktopWorkspace() {
   const totalDevicesCount = devices.length + waitingCount + (web ? 0 : sshHostsCount);
 
   const hasDrop = !web && !!api.scandrop;
+  const hasHost = !web && !!tray && (tray.showsHost || tray.serviceMode);
+  const hasServer = !!app && !app.addressesLocked;
+  const accountMode = !!(app?.authRequired || account?.enabled);
+  const hasSync = !web && !!(api.webdav || accountMode || (!app?.addressesLocked && api.shareConfig));
+  const settingsSection = useStore((s) => s.settingsSection);
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
+
+  useEffect(() => {
+    if (navPage === "settings") setSettingsTreeOpen(true);
+  }, [navPage]);
   const [sidebarMode, setSidebarModeState] = useState<SidebarMode>(loadSidebarMode);
   const [myDevicesOpen, setMyDevicesOpen] = useState(true);
   const [remoteAssistOpen, setRemoteAssistOpen] = useState(true);
+  const [settingsTreeOpen, setSettingsTreeOpen] = useState(() => navPage === "settings");
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [selectedDeviceCode, setSelectedDeviceCode] = useState<string | null>(null);
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(loadPinnedKeys);
@@ -203,14 +222,14 @@ export function DesktopWorkspace() {
     {
       id: "drop",
       label: t("nav.drop"),
-      icon: <IconDrop size={17} />,
+      icon: <IconTransfer size={17} />,
       dot: dropOfferBadge,
       show: hasDrop,
     },
     {
       id: "share",
       label: t("nav.share"),
-      icon: <IconMonitor size={17} />,
+      icon: <IconScreenShare size={17} />,
       dot: iosShareActive,
       show: IOS,
     },
@@ -241,13 +260,11 @@ export function DesktopWorkspace() {
             else void api.frame.startDragging?.();
           }}
         >
-          <Logo size={26} />
-          <div className="ws-brand-meta" data-tauri-drag-region>
+          <Logo size={24} />
+          <div className="ws-brand-meta" data-tauri-drag-region title={`v${app?.version ?? "—"}`}>
             <div className="ws-brand-name" data-tauri-drag-region>
               <span>云枢</span>
-              <span className="ws-brand-badge">P2P</span>
             </div>
-            <div className="ws-brand-ver" data-tauri-drag-region>v{app?.version ?? "—"}</div>
           </div>
           {!IOS && (
             <div className="ws-sidebar-tools">
@@ -307,7 +324,10 @@ export function DesktopWorkspace() {
                 aria-expanded={myDevicesOpen}
                 onClick={() => setMyDevicesOpen((v) => !v)}
               >
-                <span>{t("nav.devices")}</span>
+                <span className="uu-tree-header-label">
+                  <IconDevices size={15} />
+                  <span>{t("nav.devices")}</span>
+                </span>
                 <span className={`uu-tree-chev ${myDevicesOpen ? "" : "collapsed"}`}>
                   <IconChevron size={13} />
                 </span>
@@ -333,14 +353,14 @@ export function DesktopWorkspace() {
                   })}
                   <button
                     type="button"
-                    className={`uu-tree-item ${activePage === "devices" && !onlyPinned && !selectedDeviceCode ? "active" : ""}`}
+                    className={`uu-tree-item is-child ${activePage === "devices" && !onlyPinned && !selectedDeviceCode ? "active" : ""}`}
                     onClick={() => {
                       setOnlyPinned(false);
                       setSelectedDeviceCode(null);
                       store.setNavPage("devices");
                     }}
                   >
-                    <IconGrid size={14} />
+                    <SidebarNavBadgeIcon kind="allDevices" size={18} />
                     <span className="uu-tree-item-name">{t("uu.allDevices")}</span>
                     {totalDevicesCount > 0 && <span className="ws-nav-count">{totalDevicesCount}</span>}
                   </button>
@@ -355,7 +375,10 @@ export function DesktopWorkspace() {
                 aria-expanded={remoteAssistOpen}
                 onClick={() => setRemoteAssistOpen((v) => !v)}
               >
-                <span>{t("nav.remote")}</span>
+                <span className="uu-tree-header-label">
+                  <IconAssist size={15} />
+                  <span>{t("nav.remote")}</span>
+                </span>
                 <span className={`uu-tree-chev ${remoteAssistOpen ? "" : "collapsed"}`}>
                   <IconChevron size={13} />
                 </span>
@@ -364,26 +387,26 @@ export function DesktopWorkspace() {
                 <div className="uu-tree-list">
                   <button
                     type="button"
-                    className={`uu-tree-item ${activePage === "remote" ? "active" : ""}`}
+                    className={`uu-tree-item is-child ${activePage === "remote" ? "active" : ""}`}
                     onClick={() => {
                       setSelectedDeviceCode(null);
                       store.setNavPage("remote");
                     }}
                   >
-                    <IconBolt size={14} />
+                    <SidebarNavBadgeIcon kind="assist" size={18} />
                     <span className="uu-tree-item-name">{t("uu.startAssist")}</span>
                     {controlledCount > 0 && <span className="ws-nav-count">{controlledCount}</span>}
                   </button>
                   <button
                     type="button"
-                    className={`uu-tree-item ${activePage === "devices" && onlyPinned && !selectedDeviceCode ? "active" : ""}`}
+                    className={`uu-tree-item is-child ${activePage === "devices" && onlyPinned && !selectedDeviceCode ? "active" : ""}`}
                     onClick={() => {
                       setSelectedDeviceCode(null);
                       setOnlyPinned(true);
                       store.setNavPage("devices");
                     }}
                   >
-                    <IconStar size={14} filled={onlyPinned && activePage === "devices"} />
+                    <SidebarNavBadgeIcon kind="favorite" size={18} />
                     <span className="uu-tree-item-name">{t("uu.favorites")}</span>
                     {favoriteCount > 0 && <span className="ws-nav-count">{favoriteCount}</span>}
                   </button>
@@ -392,22 +415,92 @@ export function DesktopWorkspace() {
             </div>
 
             {hasDrop && (
-              <>
-                <div className="uu-tree-divider" />
-                <button
-                  type="button"
-                  className={`uu-tree-item ${activePage === "drop" ? "active" : ""}`}
-                  onClick={() => {
-                    setSelectedDeviceCode(null);
-                    store.setNavPage("drop");
-                  }}
-                >
-                  <IconDrop size={14} />
-                  <span className="uu-tree-item-name">{t("nav.drop")}</span>
-                  {dropOfferBadge && <span className="st-nav-dot" />}
-                </button>
-              </>
+              <button
+                type="button"
+                className={`uu-tree-item is-root ${activePage === "drop" ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedDeviceCode(null);
+                  store.setNavPage("drop");
+                }}
+              >
+                <IconTransfer size={15} />
+                <span className="uu-tree-item-name">{t("nav.drop")}</span>
+                {dropOfferBadge && <span className="st-nav-dot" />}
+              </button>
             )}
+
+            <div className="uu-tree-group">
+              <button
+                type="button"
+                className={`uu-tree-header ${activePage === "settings" && !settingsTreeOpen ? "is-active-collapsed" : ""}`}
+                aria-expanded={settingsTreeOpen}
+                onClick={() => setSettingsTreeOpen((v) => !v)}
+              >
+                <span className="uu-tree-header-label">
+                  <IconSettings size={15} />
+                  <span>{t("settings.title")}</span>
+                </span>
+                {hasUpdateBadge && <span className="st-nav-dot" />}
+                <span className={`uu-tree-chev ${settingsTreeOpen ? "" : "collapsed"}`}>
+                  <IconChevron size={13} />
+                </span>
+              </button>
+              {settingsTreeOpen && (
+                <div className="uu-tree-list">
+                  <button
+                    type="button"
+                    className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "general" ? "active" : ""}`}
+                    onClick={() => {
+                      setSelectedDeviceCode(null);
+                      store.openSettings("general");
+                    }}
+                  >
+                    <IconSliders size={14} />
+                    <span className="uu-tree-item-name">{t("settings.tab.general")}</span>
+                    {hasUpdateBadge && <span className="st-nav-dot" />}
+                  </button>
+                  {hasHost && (
+                    <button
+                      type="button"
+                      className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "host" ? "active" : ""}`}
+                      onClick={() => {
+                        setSelectedDeviceCode(null);
+                        store.openSettings("host");
+                      }}
+                    >
+                      <IconMonitor size={14} />
+                      <span className="uu-tree-item-name">{t("settings.tab.host")}</span>
+                    </button>
+                  )}
+                  {hasServer && (
+                    <button
+                      type="button"
+                      className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "server" ? "active" : ""}`}
+                      onClick={() => {
+                        setSelectedDeviceCode(null);
+                        store.openSettings("server");
+                      }}
+                    >
+                      <IconServer size={14} />
+                      <span className="uu-tree-item-name">{t("settings.tab.server")}</span>
+                    </button>
+                  )}
+                  {hasSync && (
+                    <button
+                      type="button"
+                      className={`uu-tree-item is-child ${activePage === "settings" && settingsSection === "sync" ? "active" : ""}`}
+                      onClick={() => {
+                        setSelectedDeviceCode(null);
+                        store.openSettings("sync");
+                      }}
+                    >
+                      {accountMode ? <IconUserCircle size={14} /> : <IconCloud size={14} />}
+                      <span className="uu-tree-item-name">{accountMode ? t("settings.tab.account") : t("settings.tab.sync")}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -436,64 +529,50 @@ export function DesktopWorkspace() {
           ))}
         </nav>
 
-        {!IOS && sidebarMode === "expanded" && (
-          <button
-            type="button"
-            className={`uu-tree-item ${activePage === "settings" ? "active" : ""}`}
-            style={{ marginBottom: 4 }}
-            onClick={() => {
-              setSelectedDeviceCode(null);
-              store.setNavPage("settings");
-            }}
-          >
-            <IconSettings size={15} />
-            <span className="uu-tree-item-name">{t("settings.title")}</span>
-            {hasUpdateBadge && <span className="st-nav-dot" />}
-          </button>
-        )}
-
-        <div className="ws-sidebar-foot">
-          {account?.enabled && account.loggedIn ? (
-            <button
-              type="button"
-              className={`ws-status-card ws-profile-card ${status}`}
-              onClick={() => store.openSettings("sync")}
-              title={`${maskedPhone} · ${t(`server.short.${status}`)}`}
-            >
-              <span className="ws-account-avatar">
-                <IconShield size={14} />
-                <span className={`ws-avatar-dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
-              </span>
-              <div className="ws-status-text">
-                <div className="ws-status-line mono ellipsis">{maskedPhone || t("settings.tab.account")}</div>
-                <div className="ws-status-sub ellipsis">
-                  {t(`server.short.${status}`)}
-                  {!app?.addressesLocked && app?.server ? ` · ${app.server}` : ""}
+        {(IOS || sidebarMode === "compact" || !(account?.enabled && account.loggedIn)) && (
+          <div className="ws-sidebar-foot">
+            {account?.enabled && account.loggedIn ? (
+              <button
+                type="button"
+                className={`ws-status-card ws-profile-card ${status}`}
+                onClick={() => store.openSettings("sync")}
+                title={`${maskedPhone} · ${t(`server.short.${status}`)}`}
+              >
+                <span className="ws-account-avatar">
+                  <IconUserCircle size={16} />
+                  <span className={`ws-avatar-dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+                </span>
+                <div className="ws-status-text">
+                  <div className="ws-status-line mono ellipsis">{maskedPhone || t("settings.tab.account")}</div>
+                  <div className="ws-status-sub ellipsis">
+                    {t(`server.short.${status}`)}
+                    {!app?.addressesLocked && app?.server ? ` · ${app.server}` : ""}
+                  </div>
+                </div>
+              </button>
+            ) : app?.addressesLocked ? (
+              <div className={`ws-status-card ${status}`} style={{ cursor: "default" }} title={t(`server.short.${status}`)}>
+                <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+                <div className="ws-status-text">
+                  <div className="ws-status-line">{t(`server.short.${status}`)}</div>
                 </div>
               </div>
-            </button>
-          ) : app?.addressesLocked ? (
-            <div className={`ws-status-card ${status}`} style={{ cursor: "default" }} title={t(`server.short.${status}`)}>
-              <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
-              <div className="ws-status-text">
-                <div className="ws-status-line">{t(`server.short.${status}`)}</div>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className={`ws-status-card ${status}`}
-              onClick={() => store.openSettings("server")}
-              title={app?.server || t("server.title")}
-            >
-              <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
-              <div className="ws-status-text">
-                <div className="ws-status-line">{t(`server.short.${status}`)}</div>
-                <div className="ws-status-sub mono ellipsis">{app?.server || t("server.unconfigured")}</div>
-              </div>
-            </button>
-          )}
-        </div>
+            ) : (
+              <button
+                type="button"
+                className={`ws-status-card ${status}`}
+                onClick={() => store.openSettings("server")}
+                title={app?.server || t("server.title")}
+              >
+                <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+                <div className="ws-status-text">
+                  <div className="ws-status-line">{t(`server.short.${status}`)}</div>
+                  <div className="ws-status-sub mono ellipsis">{app?.server || t("server.unconfigured")}</div>
+                </div>
+              </button>
+            )}
+          </div>
+        )}
       </aside>
 
       <div className="ws-stage">
@@ -700,14 +779,32 @@ function SidebarDeviceRow({
       : preview.status === "locked"
         ? "locked"
         : "";
+  const hw = inferDeviceKind(device.os, deviceTitle(device));
+  const osLow = (device.os ?? "").toLowerCase();
+  const sidebarOs: SidebarDeviceOs =
+    hw === "tablet"
+      ? "tablet"
+      : hw === "phone"
+        ? "phone"
+        : osLow.includes("mac") || osLow.includes("darwin") || osLow.includes("ios")
+          ? "mac"
+          : osLow.includes("linux") || hw === "server"
+            ? "linux"
+            : "win";
   return (
     <button
       type="button"
-      className={`uu-tree-item ${selected ? "active" : ""}`}
+      className={`uu-tree-item is-child is-device ${selected ? "active" : ""}`}
       title={deviceTitle(device)}
       onClick={onSelect}
     >
-      <span className={`uu-tree-item-dot ${dotClass}`} />
+      {dotClass && <span className={`uu-tree-item-dot ${dotClass}`} aria-hidden="true" />}
+      <SidebarDeviceIcon
+        os={sidebarOs}
+        online={preview.status === "online" || preview.status === "locked"}
+        locked={preview.status === "locked"}
+        size={19}
+      />
       <span className="uu-tree-item-name">{deviceTitle(device)}</span>
       {pinned && (
         <span className="uu-tree-pin-btn" aria-hidden="true">
@@ -741,7 +838,9 @@ function DeviceHeroView({
 }) {
   const t = useT();
   const preview = useDevicePreview(device);
+  const [tunnelTarget, setTunnelTarget] = useState<RemoteTarget | null>(null);
   const kind = inferDeviceKind(device.os, deviceTitle(device));
+  const isIosDevice = (device.os ?? "").toLowerCase().includes("ios") || (device.os ?? "").toLowerCase().includes("iphone") || (device.os ?? "").toLowerCase().includes("ipad");
   const statusLabel =
     preview.status === "online"
       ? t("uu.heroStatusOnline")
@@ -806,6 +905,18 @@ function DeviceHeroView({
               <IconDrop size={14} />
               <span>{t("uu.heroDrop")}</span>
             </button>
+            {!isIosDevice && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ gridColumn: "span 2" }}
+                disabled={disabled}
+                onClick={() => setTunnelTarget(targetFromDevice(device))}
+              >
+                <IconPlug size={14} />
+                <span>{t("tunnel.shortTitle")}</span>
+              </button>
+            )}
             <button type="button" className="btn btn-sm" style={{ gridColumn: "span 2" }} onClick={onShare}>
               <IconQr size={14} />
               <span>{t("uu.heroShareQr")}</span>
@@ -826,6 +937,12 @@ function DeviceHeroView({
           <p className="uu-hero-hint">{t("uu.heroHint")}</p>
         </div>
       </div>
+      {tunnelTarget && (
+        <RemoteTunnelModal
+          target={tunnelTarget}
+          onClose={() => setTunnelTarget(null)}
+        />
+      )}
     </section>
   );
 }
@@ -994,7 +1111,7 @@ function DropPage({ leadingAction }: { leadingAction?: ReactNode }) {
             className={`ws-subtab ${subView === "transfer" ? "active" : ""}`}
             onClick={() => setSubView("transfer")}
           >
-            <IconFolder size={14} />
+            <IconDualPane size={14} />
             <span>{t("dp.tabDualPane")}</span>
           </button>
           <button
@@ -1197,20 +1314,18 @@ function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
   };
 
   const rawTabs: SubTabItem[] = [
-    { id: "general", label: t("settings.tab.general"), icon: <IconSettings size={14} />, dot: hasUpdateBadge, show: true },
-    { id: "host", label: t("settings.tab.host"), icon: <IconShield size={14} />, show: hasHost },
+    { id: "general", label: t("settings.tab.general"), icon: <IconSliders size={14} />, dot: hasUpdateBadge, show: true },
+    { id: "host", label: t("settings.tab.host"), icon: <IconMonitor size={14} />, show: hasHost },
     { id: "server", label: t("settings.tab.server"), icon: <IconServer size={14} />, show: hasServer },
     {
       id: "sync",
       label: accountMode ? t("settings.tab.account") : t("settings.tab.sync"),
-      icon: accountMode ? <IconShield size={14} /> : <IconCloud size={14} />,
+      icon: accountMode ? <IconUserCircle size={14} /> : <IconCloud size={14} />,
       show: hasSync,
     },
   ];
   const tabs = rawTabs.filter((x) => x.show);
   const activeSection: SettingsSection = tabs.some((x) => x.id === section) ? section : "general";
-
-  const activeTabMeta = tabs.find((x) => x.id === activeSection) ?? tabs[0];
   const maskedPhone = account?.phone
     ? account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")
     : "";
@@ -1345,103 +1460,91 @@ function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
 
   if (!IOS) {
     return (
-      <div className="ws-page">
-        <div className="ws-page-inner">
-          <div className="ds-settings-shell">
-            <aside className="ds-settings-rail" aria-label={t("settings.title")}>
-              <div className="ds-settings-rail-head">
-                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                  {leadingAction}
-                  <h1>{t("settings.title")}</h1>
-                </div>
-              </div>
-
-              <label className="ds-settings-search">
-                <IconSearch size={14} />
-                <input
-                  value={searchQuery}
-                  placeholder={t("settings.searchPlaceholder")}
-                  aria-label={t("settings.searchPlaceholder")}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Escape" && setSearchQuery("")}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="ds-search-clear"
-                    aria-label={t("connect.clear")}
-                    onClick={() => setSearchQuery("")}
-                  >
-                    <IconClose size={12} />
-                  </button>
-                )}
-              </label>
-
-              <nav className="ds-nav-list" role="tablist" aria-label={t("settings.title")}>
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={!searchQuery.trim() && activeSection === tab.id}
-                    className={`ds-nav-btn ${!searchQuery.trim() && activeSection === tab.id ? "active" : ""}`}
-                    onClick={() => {
-                      setSearchQuery("");
-                      store.setSettingsSection(tab.id);
-                    }}
-                  >
-                    {tab.icon}
-                    <span className="ws-nav-label">{tab.label}</span>
-                    {tab.dot && <span className="st-nav-dot" />}
-                  </button>
-                ))}
-              </nav>
-            </aside>
-
-            <main className="ds-settings-main">
-              <div className="ds-settings-content">
-                {searchQuery.trim() ? (
-                  <>
-                    <div className="ds-settings-pane-head">
-                      <div>
-                        <h2>{t("settings.searchResults", { count: searchHits.length })}</h2>
-                        <p>{searchQuery.trim()}</p>
-                      </div>
-                      <button type="button" className="btn btn-sm" onClick={() => setSearchQuery("")}>
-                        {t("connect.clear")}
-                      </button>
-                    </div>
-                    {searchResultsCard}
-                  </>
-                ) : (
-                  <>
-                    <div className="ds-settings-pane-head">
-                      <div>
-                        <h2>{activeTabMeta?.label ?? t("settings.title")}</h2>
-                        <p>{t(`settings.desc.${activeSection}` as never)}</p>
-                      </div>
-                    </div>
-
-                    {activeSection === "general" && (
-                      <div className="st-stack">
-                        {scenariosSection}
-                        <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
-                        {update?.enabled && api.updates && (
-                          <section className="st-section">
-                            <div className="st-section-title">{t("settings.tab.updates")}</div>
-                            <UpdateSettingsTab />
-                          </section>
-                        )}
-                      </div>
-                    )}
-                    {activeSection === "host" && <HostSettingsTab />}
-                    {activeSection === "server" && <ServerSettingsTab />}
-                    {activeSection === "sync" && <SyncSettingsTab />}
-                  </>
-                )}
-              </div>
-            </main>
+      <div className="ws-page uu-settings-page">
+        <div className="ws-page-inner uu-settings-inner">
+          <div className="uu-settings-head">
+            <div className="ws-page-head-left">
+              {leadingAction}
+              <h1>{t("settings.title")}</h1>
+            </div>
+            <label className="ds-settings-search uu-settings-search">
+              <IconSearch size={14} />
+              <input
+                value={searchQuery}
+                placeholder={t("settings.searchPlaceholder")}
+                aria-label={t("settings.searchPlaceholder")}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Escape" && setSearchQuery("")}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="ds-search-clear"
+                  aria-label={t("connect.clear")}
+                  onClick={() => setSearchQuery("")}
+                >
+                  <IconClose size={12} />
+                </button>
+              )}
+            </label>
           </div>
+
+          <div className="uu-settings-tabs" role="tablist" aria-label={t("settings.title")}>
+            {tabs.map((tab) => {
+              const active = !searchQuery.trim() && activeSection === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`uu-settings-tab ${active ? "active" : ""}`}
+                  onClick={() => {
+                    setSearchQuery("");
+                    store.setSettingsSection(tab.id);
+                  }}
+                >
+                  <span>{tab.label}</span>
+                  {tab.dot && <span className="st-nav-dot" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <main className="uu-settings-body">
+            {searchQuery.trim() ? (
+              <>
+                <div className="ds-settings-pane-head">
+                  <div>
+                    <h2>{t("settings.searchResults", { count: searchHits.length })}</h2>
+                    <p>{searchQuery.trim()}</p>
+                  </div>
+                  <button type="button" className="btn btn-sm" onClick={() => setSearchQuery("")}>
+                    {t("connect.clear")}
+                  </button>
+                </div>
+                {searchResultsCard}
+              </>
+            ) : (
+              <>
+                {activeSection === "general" && (
+                  <div className="st-stack">
+                    {scenariosSection}
+                    <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+                    {update?.enabled && api.updates && (
+                      <section className="st-section">
+                        <div className="st-section-title">{t("settings.tab.updates")}</div>
+                        <UpdateSettingsTab />
+                      </section>
+                    )}
+                  </div>
+                )}
+                {activeSection === "host" && <HostSettingsTab />}
+                {activeSection === "server" && <ServerSettingsTab />}
+                {activeSection === "sync" && <SyncSettingsTab />}
+              </>
+            )}
+          </main>
         </div>
       </div>
     );
@@ -1504,7 +1607,7 @@ function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
             {accountMode && hasSync && (
               <div className="st-card">
                 <button type="button" className="st-row ios-account-link" onClick={() => store.setSettingsSection("sync")}>
-                  <IconShield size={20} />
+                  <IconUserCircle size={20} />
                   <span className="st-row-main">
                     <span className="st-row-title">{t("settings.tab.account")}</span>
                     {account?.loggedIn && maskedPhone && <span className="st-row-hint mono ellipsis">{maskedPhone}</span>}

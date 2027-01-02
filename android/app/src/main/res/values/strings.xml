@@ -1388,7 +1388,7 @@
     <string name="dp_root_music">Music</string>
     <string name="dp_root_dcim">DCIM</string>
     <string name="tablet_side_rails">Tablet sidebars</string>
-    <string name="tablet_side_rails_desc">Collapse each side independently and drag the handles up or down. Turn off to use the floating button.</string>
+    <string name="tablet_side_rails_desc">A single draggable logo orb expands or collapses both sidebars together. Turn off to use the floating menu button.</string>
     <string name="tablet_remote_controls">Remote controls</string>
     <string name="tablet_tools">Tools</string>
     <string name="tablet_actions">Controls</string>
@@ -1410,5 +1410,16 @@
     <string name="tablet_open_usb_share">USB &amp; port sharing</string>
     <string name="tablet_open_usb_share_desc">Forward connected USB devices or local ports</string>
     <string name="settings_new_code_ready">Control code assigned · changing invalidates the old code right away</string>
+    <string name="dp_batch_select">Select</string>
+    <string name="dp_batch_done">Done</string>
+    <string name="dp_select_all">Select all</string>
+    <string name="dp_clear_selection">Clear</string>
+    <string name="dp_selected_count">%1$d selected</string>
+    <string name="dp_show_hidden">Show hidden files</string>
+    <string name="dp_search_placeholder">Filter files…</string>
+    <string name="dp_send_to_other">Send</string>
+    <string name="dp_back">Back</string>
+    <string name="tunnel_connected">Connected</string>
+    <string name="tunnel_open_port_map">Port mapping</string>
 </resources>
 

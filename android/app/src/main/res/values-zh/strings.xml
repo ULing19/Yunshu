@@ -1382,7 +1382,7 @@
     <string name="dp_root_music">音乐</string>
     <string name="dp_root_dcim">相册</string>
     <string name="tablet_side_rails">平板双侧工具栏</string>
-    <string name="tablet_side_rails_desc">两侧可独立收起，拖动边缘把手可上下移动。关闭后使用悬浮球。</string>
+    <string name="tablet_side_rails_desc">收起后显示单个可拖动 Logo 悬浮球，点击可同时展开或收起左右双栏。关闭后使用经典悬浮球。</string>
     <string name="tablet_remote_controls">远控操作</string>
     <string name="tablet_tools">工具</string>
     <string name="tablet_actions">操作</string>
@@ -1404,5 +1404,16 @@
     <string name="tablet_open_usb_share">USB 与端口共享</string>
     <string name="tablet_open_usb_share_desc">共享平板连接的 USB 外设或内网端口</string>
     <string name="settings_new_code_ready">已分配控制码 · 更换后旧控制码立即失效</string>
+    <string name="dp_batch_select">批量选择</string>
+    <string name="dp_batch_done">完成</string>
+    <string name="dp_select_all">全选</string>
+    <string name="dp_clear_selection">取消全选</string>
+    <string name="dp_selected_count">已选 %1$d 项</string>
+    <string name="dp_show_hidden">显示隐藏文件</string>
+    <string name="dp_search_placeholder">搜索文件名…</string>
+    <string name="dp_send_to_other">发送到对端</string>
+    <string name="dp_back">返回</string>
+    <string name="tunnel_connected">已连接</string>
+    <string name="tunnel_open_port_map">端口映射</string>
 </resources>
 

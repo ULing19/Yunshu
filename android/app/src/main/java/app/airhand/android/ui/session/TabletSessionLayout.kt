@@ -10,7 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -54,15 +54,14 @@ internal data class TabletTool(
     val invoke: () -> Unit,
 )
 
-// Dimensions and opacity calibrated via ADB measurement of UU Remote on 400dpi tablet (1238.4 × 825.6 dp).
+// Dimensions and unified dark frosted palette for rails, drawer, and all submenus.
 private val railWidth = 64.dp
-private val floatingOrbSize = 40.dp
-private val railBase = Color(0xFF0E1014)
-private val drawerBase = Color(0xFF222328)
+private val floatingOrbSize = 44.dp
+private val overlayBase = Color(0xFF14161B)
 private val railInk = Color(0xFFF2F5F8)
 internal val railAccent = Color(0xFF00DFC4)
-internal val tabletCardColor = Color.White.copy(alpha = 0.09f)
-internal val tabletCardBorder = Color.White.copy(alpha = 0.08f)
+internal val tabletCardColor = Color.White.copy(alpha = 0.08f)
+internal val tabletCardBorder = Color.White.copy(alpha = 0.09f)
 internal val tabletHairline = Color.White.copy(alpha = 0.10f)
 private val tabletTileActive = Color(0xFF00B8A9)
 private val tabletTileDanger = Color(0xFF4A2029)
@@ -74,15 +73,15 @@ private val tabletDrawerScheme = darkColorScheme(
     onPrimaryContainer = Color(0xFFA8FFF2),
     secondary = Color(0xFF009CE6),
     onSecondary = Color(0xFF032333),
-    background = Color(0xFF1B1C20),
+    background = Color(0xFF14161B),
     onBackground = Color(0xFFF2F5F8),
-    surface = Color(0xFF222328),
+    surface = Color(0xFF14161B),
     onSurface = Color(0xFFF2F5F8),
-    surfaceVariant = Color(0xFF2E3036),
+    surfaceVariant = Color(0xFF282B33),
     onSurfaceVariant = Color(0xFFB0B7C3),
-    surfaceContainer = Color(0xFF26272D),
-    surfaceContainerHigh = Color(0xFF32343B),
-    surfaceContainerHighest = Color(0xFF3C3E46),
+    surfaceContainer = Color(0xFF1E2027),
+    surfaceContainerHigh = Color(0xFF282B33),
+    surfaceContainerHighest = Color(0xFF323640),
     outline = Color(0xFF525661),
     outlineVariant = Color(0xFF3A3D45),
     error = Color(0xFFFF5C6E),
@@ -251,15 +250,53 @@ internal fun TabletSessionLayout(
     autoHide: Boolean,
     opacity: Float,
     bottomInset: Dp,
+    brandIcon: @Composable () -> Unit,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    var railsExpanded by rememberSaveable { mutableStateOf(true) }
+    var orbOnLeft by rememberSaveable { mutableStateOf(false) }
+    var orbYFraction by rememberSaveable { mutableFloatStateOf(0.18f) }
+    var interacting by remember { mutableStateOf(false) }
+    var lastTouch by remember { mutableLongStateOf(0L) }
+    val open = railsExpanded || menuOpen
+
+    LaunchedEffect(railsExpanded, autoHide, interacting, lastTouch, menuOpen) {
+        if (railsExpanded && autoHide && !interacting && !menuOpen) {
+            delay(3500L)
+            railsExpanded = false
+        }
+    }
+
+    val interactionModifier = Modifier.pointerInput(Unit) {
+        try {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    interacting = event.changes.any { it.pressed }
+                    if (!interacting) lastTouch = event.changes.first().uptimeMillis
+                }
+            }
+        } finally {
+            interacting = false
+        }
+    }
+
+    val panelAlpha = opacity.coerceIn(0.25f, 0.96f)
+    val orbIdleColor = overlayBase.copy(alpha = (panelAlpha + 0.08f).coerceIn(0.32f, 0.96f))
+    val orbDragColor = overlayBase.copy(alpha = (panelAlpha + 0.14f).coerceIn(0.45f, 0.98f))
+
+    val collapseBoth = {
+        if (menuOpen) onDismiss()
+        railsExpanded = false
+    }
+
     Box(Modifier.fillMaxSize()) {
         if (menuOpen) {
             Box(
                 Modifier
                     .matchParentSize()
-                    .background(Color.Black.copy(alpha = 0.05f * opacity))
+                    .background(Color.Black.copy(alpha = 0.08f * panelAlpha))
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
             )
         }
@@ -271,10 +308,80 @@ internal fun TabletSessionLayout(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(bottom = maxOf(safeBottom, bottomInset)),
         ) {
+            val density = LocalDensity.current
             val paneWidth = minOf(340.dp, (maxWidth - railWidth).coerceAtLeast(260.dp))
-            // Both rails have independent saved states, timers and floating orbs.
-            TabletRail(left, true, menuOpen && menuOnLeft, autoHide, opacity, safeTop, onDismiss)
-            TabletRail(right, false, menuOpen && !menuOnLeft, autoHide, opacity, safeTop, onDismiss)
+
+            if (!open) {
+                val edgePad = 8.dp
+                val orbPx = with(density) { floatingOrbSize.toPx() }
+                val edgePadPx = with(density) { edgePad.toPx() }
+                val maxXPx = (with(density) { maxWidth.toPx() } - orbPx - edgePadPx * 2f).coerceAtLeast(0f)
+                val maxYPx = (with(density) { (maxHeight - safeTop).toPx() } - orbPx - edgePadPx * 2f).coerceAtLeast(0f)
+                var dragOffsetX by remember { mutableFloatStateOf(0f) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                var dragging by remember { mutableStateOf(false) }
+
+                val baseXPx = if (orbOnLeft) 0f else maxXPx
+                val baseYPx = maxYPx * orbYFraction
+                val currentXPx = (baseXPx + dragOffsetX).coerceIn(0f, maxXPx)
+                val currentYPx = (baseYPx + dragOffsetY).coerceIn(0f, maxYPx)
+
+                // Single draggable Yunshu Logo floating orb that expands/collapses both rails together.
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = safeTop + edgePad, start = edgePad)
+                        .offset { IntOffset(currentXPx.toInt(), currentYPx.toInt()) }
+                        .size(floatingOrbSize)
+                        .pointerInput(maxXPx, maxYPx, orbOnLeft, orbYFraction) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    dragOffsetX = 0f
+                                    dragOffsetY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetX += dragAmount.x
+                                    dragOffsetY += dragAmount.y
+                                },
+                                onDragEnd = {
+                                    val finalX = ((if (orbOnLeft) 0f else maxXPx) + dragOffsetX).coerceIn(0f, maxXPx)
+                                    val finalY = (maxYPx * orbYFraction + dragOffsetY).coerceIn(0f, maxYPx)
+                                    orbOnLeft = finalX < maxXPx / 2f
+                                    orbYFraction = if (maxYPx > 0f) (finalY / maxYPx).coerceIn(0f, 1f) else 0.18f
+                                    dragOffsetX = 0f
+                                    dragOffsetY = 0f
+                                    dragging = false
+                                },
+                                onDragCancel = {
+                                    dragOffsetX = 0f
+                                    dragOffsetY = 0f
+                                    dragging = false
+                                },
+                            )
+                        }
+                        .then(interactionModifier),
+                    shape = CircleShape,
+                    color = if (dragging) orbDragColor else orbIdleColor,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = if (dragging) 0.36f else 0.24f)),
+                    shadowElevation = 6.dp,
+                    contentColor = railInk,
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clickable(role = Role.Button) { railsExpanded = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        brandIcon()
+                    }
+                }
+            } else {
+                TabletRail(left, true, panelAlpha, safeTop, interactionModifier, collapseBoth)
+                TabletRail(right, false, panelAlpha, safeTop, interactionModifier, collapseBoth)
+            }
+
             if (menuOpen) {
                 val visible = remember(menuOnLeft) { MutableTransitionState(false).apply { targetState = true } }
                 AnimatedVisibility(
@@ -295,7 +402,7 @@ internal fun TabletSessionLayout(
                     Surface(
                         modifier = Modifier.width(paneWidth).fillMaxHeight(),
                         shape = drawerShape,
-                        color = drawerBase.copy(alpha = (0.58f + opacity * 0.36f).coerceIn(0.66f, 0.94f)),
+                        color = overlayBase.copy(alpha = panelAlpha),
                         contentColor = railInk,
                     ) {
                         MaterialTheme(colorScheme = tabletDrawerScheme) {
@@ -342,87 +449,16 @@ internal fun TabletSessionLayout(
 private fun BoxWithConstraintsScope.TabletRail(
     tools: List<TabletTool>,
     left: Boolean,
-    paneOpen: Boolean,
-    autoHide: Boolean,
-    opacity: Float,
+    panelAlpha: Float,
     safeTop: Dp,
-    onDismiss: () -> Unit,
+    interactionModifier: Modifier,
+    onCollapseBoth: () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    var position by rememberSaveable { mutableFloatStateOf(0.08f) }
-    var interacting by remember { mutableStateOf(false) }
-    var lastTouch by remember { mutableLongStateOf(0L) }
-    val open = expanded || paneOpen
-    LaunchedEffect(expanded, autoHide, interacting, lastTouch, paneOpen) {
-        if (expanded && autoHide && !interacting && !paneOpen) {
-            delay(3500L)
-            expanded = false
-        }
-    }
     val alignment = if (left) Alignment.TopStart else Alignment.TopEnd
-    val travel = (maxHeight - safeTop - floatingOrbSize - 12.dp).coerceAtLeast(0.dp)
-    val travelPx = with(LocalDensity.current) { travel.toPx() }
-    val entrance = remember(open) { Animatable(0f) }
-    LaunchedEffect(entrance) { entrance.animateTo(1f, tween(if (open) 180 else 130)) }
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(entrance) { entrance.animateTo(1f, tween(180)) }
 
-    val interactionModifier = Modifier.pointerInput(Unit) {
-        try {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    interacting = event.changes.any { it.pressed }
-                    if (!interacting) lastTouch = event.changes.first().uptimeMillis
-                }
-            }
-        } finally {
-            interacting = false
-        }
-    }
-
-    if (!open) {
-        // UU-style 40×40dp floating translucent control orb, vertically draggable along its edge.
-        Surface(
-            modifier = Modifier
-                .align(alignment)
-                .padding(top = safeTop + 6.dp, start = if (left) 6.dp else 0.dp, end = if (left) 0.dp else 6.dp)
-                .offset {
-                    val xShift = ((floatingOrbSize + 6.dp) * (1f - entrance.value)).roundToPx() * if (left) -1 else 1
-                    IntOffset(xShift, (travelPx * position).toInt())
-                }
-                .size(floatingOrbSize)
-                .pointerInput(travelPx) {
-                    detectVerticalDragGestures { change, delta ->
-                        change.consume()
-                        if (travelPx > 0f) position = (position + delta / travelPx).coerceIn(0f, 1f)
-                    }
-                }
-                .then(interactionModifier),
-            shape = CircleShape,
-            color = railBase.copy(alpha = (opacity * 0.52f).coerceIn(0.18f, 0.60f)),
-            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
-            contentColor = railAccent,
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clickable(role = Role.Button) { expanded = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (left) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
-                    stringResource(
-                        R.string.tablet_expand_rail,
-                        stringResource(if (left) R.string.tablet_tools else R.string.tablet_actions),
-                    ),
-                    Modifier.size(20.dp),
-                    tint = railAccent,
-                )
-            }
-        }
-        return
-    }
-
-    // Flush full-height 64dp edge bar matching ADB-measured UU Remote dimensions and opacity (~0.64 at 85%).
+    // Flush full-height 64dp edge bar sharing exact dark frosted base and alpha with drawer and submenus.
     Surface(
         modifier = Modifier
             .align(alignment)
@@ -434,7 +470,7 @@ private fun BoxWithConstraintsScope.TabletRail(
             .fillMaxHeight()
             .then(interactionModifier),
         shape = RoundedCornerShape(0.dp),
-        color = railBase.copy(alpha = (opacity * 0.75f).coerceIn(0.22f, 0.82f)),
+        color = overlayBase.copy(alpha = panelAlpha),
         contentColor = railInk,
     ) {
         Box(Modifier.fillMaxSize()) {
@@ -454,10 +490,7 @@ private fun BoxWithConstraintsScope.TabletRail(
                     Modifier
                         .fillMaxWidth()
                         .height(36.dp)
-                        .clickable(role = Role.Button) {
-                            if (paneOpen) onDismiss()
-                            expanded = false
-                        },
+                        .clickable(role = Role.Button, onClick = onCollapseBoth),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

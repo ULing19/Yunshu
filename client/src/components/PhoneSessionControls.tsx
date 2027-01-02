@@ -546,6 +546,7 @@ export function PhoneSessionControls({
               </button>
               {multi && <button onClick={() => setMenu("sessions")}><IconGrid />{t("session.switchSession")}</button>}
             </div>
+            <OverlayOpacityControl />
           </> : menu === "input" && allowInput ? <>
             <div className="phone-modes" role="group" aria-label={t("virtual.mode")}>
               <button aria-pressed={mode === "trackpad"} onClick={() => chooseMode("trackpad")}>{t("virtual.trackpad")}</button>
@@ -565,4 +566,25 @@ export function PhoneSessionControls({
       </section>
     </div>}
   </>;
+}
+
+function OverlayOpacityControl() {
+  const t = useT();
+  const overlayOpacity = useStore((st) => st.overlayOpacity);
+  return (
+    <label className="overlay-opacity-row is-phone">
+      <div className="overlay-opacity-head">
+        <span>{t("session.overlayOpacity")}</span>
+        <span className="mono">{overlayOpacity}%</span>
+      </div>
+      <input
+        type="range"
+        min={35}
+        max={100}
+        step={5}
+        value={overlayOpacity}
+        onChange={(e) => store.setOverlayOpacity(Number(e.target.value))}
+      />
+    </label>
+  );
 }

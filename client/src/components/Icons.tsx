@@ -422,6 +422,135 @@ export const IconStar = ({ filled, ...rest }: P & { filled?: boolean }) =>
     />,
   );
 
+/** 我的设备（电脑 + 手机） */
+export const IconDevices = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.5" y="4" width="13.5" height="9.5" rx="1.8" />
+      <path d="M6.5 17h5.5M9.2 13.5V17" />
+      <rect x="16.5" y="9" width="5" height="10" rx="1.3" fill="var(--bg-surface, transparent)" />
+      <path d="M18.6 16.6h.8" />
+    </>,
+  );
+
+/** 远程协助（双端协同节点） */
+export const IconAssist = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1.8" />
+      <rect x="14" y="14" width="7" height="7" rx="1.8" />
+      <path d="M10 6.5h4.5a3 3 0 0 1 3 3V14M14 17.5H9.5a3 3 0 0 1-3-3V10" />
+    </>,
+  );
+
+/** 文件快传 / 双向传输（区别于上传箭头） */
+export const IconTransfer = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M7.5 4v11.5M4 12l3.5 3.5L11 12" />
+      <path d="M16.5 20V8.5M13 12l3.5-3.5L20 12" />
+    </>,
+  );
+
+/** 双栏文件浏览 */
+export const IconDualPane = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.8" y="4" width="18.4" height="16" rx="2.2" />
+      <path d="M12 4v16M6 9h3M6 12.5h3M15 9h3M15 12.5h3" />
+    </>,
+  );
+
+/** 账户头像圆标 */
+export const IconUserCircle = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="9.2" />
+      <circle cx="12" cy="9.2" r="3.1" />
+      <path d="M6.4 18.2a6.4 6.4 0 0 1 11.2 0" />
+    </>,
+  );
+
+/** 退出登录 */
+export const IconLogout = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M10 4.5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h4" />
+      <path d="M15.5 8l4.2 4-4.2 4M19.5 12H9.5" />
+    </>,
+  );
+
+/** 共享屏幕 */
+export const IconScreenShare = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.5" y="4" width="19" height="13" rx="2.2" />
+      <path d="M8 20.5h8M12 17v3.5" />
+      <path d="M12 13V8M9.5 10.5L12 8l2.5 2.5" />
+    </>,
+  );
+
+/** 分组标签 */
+export const IconTag = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M3.5 12.2V5.5a2 2 0 0 1 2-2h6.7l8.3 8.3a2 2 0 0 1 0 2.8l-5.9 5.9a2 2 0 0 1-2.8 0z" />
+      <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" />
+    </>,
+  );
+
+/** 此电脑 */
+export const IconThisPc = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="4" width="18" height="12.2" rx="2" />
+      <path d="M7.5 20h9M12 16.2V20M7 12.2h4" />
+    </>,
+  );
+
+/** 新建文件夹 */
+export const IconFolderPlus = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M3.5 7a2 2 0 0 1 2-2h4.2l2 2.2h6.8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+      <path d="M12 10.5v5M9.5 13h5" />
+    </>,
+  );
+
+/** 返回 */
+export const IconArrowLeft = (p: P) => base(p, <path d="M19 12H5M11 6l-6 6 6 6" />);
+
+/** 上级目录 */
+export const IconArrowUp = (p: P) => base(p, <path d="M12 19V5M6 11l6-6 6 6" />);
+
+/** 暂停 */
+export const IconPause = (p: P) => base(p, <path d="M8.5 5.5v13M15.5 5.5v13" />);
+
+/** 播放/开始 */
+export const IconPlay = (p: P) =>
+  base(p, <path d="M7.5 5.2l11 6.8-11 6.8V5.2z" fill="currentColor" fillOpacity="0.16" />);
+
+/** 垃圾桶/清除 */
+export const IconTrash = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4.5 7h15M9 7V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v2" />
+      <path d="M6.8 7l.9 11.8a1.8 1.8 0 0 0 1.8 1.7h5a1.8 1.8 0 0 0 1.8-1.7L17.2 7" />
+      <path d="M10.2 11v5.5M13.8 11v5.5" />
+    </>,
+  );
+
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {
   return (

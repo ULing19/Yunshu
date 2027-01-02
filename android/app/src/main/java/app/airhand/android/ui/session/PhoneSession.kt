@@ -358,6 +358,11 @@ private fun PhoneSessionControls(
     var collapsedPosition by remember(session) { mutableStateOf<IntOffset?>(null) }
     var menu by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(Page.MAIN) }
+    var liveOpacityPct by remember(settings.floatingHandleOpacity) {
+        mutableIntStateOf(settings.floatingHandleOpacity)
+    }
+    val effectiveOpacityPct = liveOpacityPct.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX)
+    val effectiveOpacity = effectiveOpacityPct / 100f
     val tabletRails = isTabletLayout() && settings.tabletSideRails
     var menuOnLeft by remember(session) { mutableStateOf(false) }
     val audioOn by session.audioOn.collectAsState()
@@ -806,7 +811,7 @@ private fun PhoneSessionControls(
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
                 autoHide = settings.floatingHandleAutoHide,
-                opacityPct = settings.floatingHandleOpacity,
+                opacityPct = effectiveOpacityPct,
                 menuOpen = menu,
                 audioOn = audioOn,
                 showTransferQuick = settings.transferFloatMenu,
@@ -1120,6 +1125,8 @@ private fun PhoneSessionControls(
                             view = view,
                             os = os,
                             settings = settings,
+                            liveOpacityPct = effectiveOpacityPct,
+                            onLiveOpacityChange = { liveOpacityPct = it },
                             onUpdate = { update -> app.updateSettings(update) },
                             onClose = { menu = false },
                         )
@@ -1271,7 +1278,18 @@ private fun PhoneSessionControls(
                     Page.MORE -> {
                         Column(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            TabletMenuCard {
+                                PercentSliderRow(
+                                    label = stringResource(R.string.floating_handle_opacity),
+                                    value = effectiveOpacityPct,
+                                    min = Settings.FLOAT_OPACITY_MIN,
+                                    max = Settings.FLOAT_OPACITY_MAX,
+                                    step = Settings.FLOAT_OPACITY_STEP,
+                                    onLiveChange = { liveOpacityPct = it },
+                                ) { v -> app.updateSettings { it.copy(floatingHandleOpacity = v) } }
+                            }
                             TabletMenuCard {
                                 var hasPrevious = false
                                 if (settings.transferFloatMenu) {
@@ -1377,8 +1395,15 @@ private fun PhoneSessionControls(
                 isSubPage = page != Page.MAIN,
                 onBack = if (menuOnLeft || page == Page.MAIN) null else ({ page = Page.MAIN }),
                 autoHide = settings.floatingHandleAutoHide,
-                opacity = settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f,
+                opacity = effectiveOpacity,
                 bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
+                brandIcon = {
+                    androidx.compose.foundation.Image(
+                        painterResource(R.drawable.ic_yunshu_brand),
+                        stringResource(R.string.menu),
+                        Modifier.size(28.dp),
+                    )
+                },
                 onDismiss = { menu = false },
             ) {
                 CompositionLocalProvider(LocalAirhandDark provides true) {
@@ -1388,14 +1413,14 @@ private fun PhoneSessionControls(
         }
     } else if (menu && !tabletRails) {
         val isDark = LocalAirhandDark.current
-        val menuAlpha = (settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
-        // 深/浅色模式均保持半透明磨砂通透感，同时随悬浮窗透明度设置平滑调节并保证文字清晰可读
-        val panelAlpha = if (isDark) {
-            (0.46f + menuAlpha * 0.44f).coerceIn(0.56f, 0.90f)
+        // Unified dark frosted opacity across rails, floating sheet, bottom sheet, and every submenu.
+        val panelAlpha = effectiveOpacity.coerceIn(0.25f, 0.96f)
+        val panelBg = if (isDark) {
+            Color(0xFF14161B).copy(alpha = panelAlpha)
         } else {
-            (0.50f + menuAlpha * 0.40f).coerceIn(0.60f, 0.90f)
+            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha)
         }
-        val scrimAlpha = (menuAlpha * 0.36f).coerceIn(0.10f, 0.36f)
+        val scrimAlpha = (panelAlpha * 0.28f).coerceIn(0.08f, 0.30f)
         if (settings.sessionMenuStyle == SessionMenuStyle.FLOATING) {
             BackHandler {
                 if (page != Page.MAIN) page = Page.MAIN else menu = false
@@ -1414,7 +1439,7 @@ private fun PhoneSessionControls(
             ) {
                 Surface(
                     shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha),
+                    color = panelBg,
                     border = BorderStroke(1.dp, Brand.sheetBorderColor(isDark)),
                     shadowElevation = 8.dp,
                     modifier = Modifier
@@ -1435,7 +1460,7 @@ private fun PhoneSessionControls(
                 onDismissRequest = { menu = false },
                 sheetState = sheet,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = panelAlpha),
+                containerColor = panelBg,
                 scrimColor = Color.Black.copy(alpha = scrimAlpha),
                 dragHandle = {
                     BottomSheetDefaults.DragHandle(
@@ -2400,7 +2425,7 @@ private fun PowerCategoryPage(onSelect: (String) -> Unit) {
             Surface(
                 onClick = { onSelect(action) },
                 shape = RoundedCornerShape(16.dp),
-                color = if (danger) c.errorContainer.copy(alpha = 0.25f) else c.surfaceContainerHigh,
+                color = if (danger) c.errorContainer.copy(alpha = 0.25f) else c.surfaceContainerHigh.copy(alpha = 0.48f),
                 border = BorderStroke(
                     1.dp,
                     if (danger) c.error.copy(alpha = 0.35f) else c.outlineVariant.copy(alpha = 0.5f),
@@ -2431,7 +2456,7 @@ private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: B
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) c.primary.copy(alpha = if (isDark) 0.16f else 0.12f) else c.surfaceContainerHigh.copy(alpha = if (isDark) 0.72f else 0.94f),
+        color = if (selected) c.primary.copy(alpha = if (isDark) 0.16f else 0.12f) else c.surfaceContainerHigh.copy(alpha = if (isDark) 0.45f else 0.72f),
         border = BorderStroke(
             if (selected) 1.5.dp else 1.dp,
             if (selected) c.primary.copy(alpha = 0.72f) else c.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.9f),
@@ -2473,7 +2498,7 @@ private fun Action(
     val tileBg = when {
         danger -> c.errorContainer.copy(alpha = if (isDark) 0.32f else 0.85f)
         active -> c.primary.copy(alpha = if (isDark) 0.16f else 0.12f)
-        else -> c.surfaceContainerHigh.copy(alpha = if (isDark) 0.65f else 0.92f)
+        else -> c.surfaceContainerHigh.copy(alpha = if (isDark) 0.45f else 0.72f)
     }
     val tileBorder = when {
         danger -> c.error.copy(alpha = 0.42f)
@@ -2862,6 +2887,8 @@ private fun VideoCategoryPage(
     view: RemoteView,
     os: OsKind,
     settings: Settings,
+    liveOpacityPct: Int = settings.floatingHandleOpacity,
+    onLiveOpacityChange: ((Int) -> Unit)? = null,
     onUpdate: ((Settings) -> Settings) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -2895,10 +2922,11 @@ private fun VideoCategoryPage(
     }
     PercentSliderRow(
         label = stringResource(R.string.floating_handle_opacity),
-        value = settings.floatingHandleOpacity,
+        value = liveOpacityPct,
         min = Settings.FLOAT_OPACITY_MIN,
         max = Settings.FLOAT_OPACITY_MAX,
         step = Settings.FLOAT_OPACITY_STEP,
+        onLiveChange = onLiveOpacityChange,
     ) { v -> onUpdate { it.copy(floatingHandleOpacity = v) } }
     if (isTabletLayout() && settings.tabletSideRails) {
         ToggleRow(stringResource(R.string.floating_handle_auto_hide), stringResource(R.string.floating_handle_auto_hide_desc),
@@ -3212,7 +3240,15 @@ private fun MenuSection(title: String) {
  * 设置每改一次就写一次文件，拖一下不该写几十次
  */
 @Composable
-private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step: Int, onChange: (Int) -> Unit) {
+private fun PercentSliderRow(
+    label: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    step: Int,
+    onLiveChange: ((Int) -> Unit)? = null,
+    onChange: (Int) -> Unit,
+) {
     var shown by remember(value, min, max) { mutableIntStateOf(value.coerceIn(min, max)) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -3225,7 +3261,13 @@ private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step
         }
         Slider(
             value = shown.toFloat(),
-            onValueChange = { shown = snapPercent(it, min, max, step) },
+            onValueChange = {
+                val snapped = snapPercent(it, min, max, step)
+                if (snapped != shown) {
+                    shown = snapped
+                    onLiveChange?.invoke(snapped)
+                }
+            },
             onValueChangeFinished = { if (shown != value) onChange(shown) },
             valueRange = min.toFloat()..max.toFloat(),
         )
@@ -3966,7 +4008,7 @@ private fun DropCategoryPage(session: RemoteSession) {
         if (!useScanDrop) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -4040,7 +4082,7 @@ private fun DropCategoryPage(session: RemoteSession) {
         } else {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {

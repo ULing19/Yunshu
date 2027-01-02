@@ -5,7 +5,7 @@
 // - 会话状态（≥1 个远控会话）：展示多会话标签栏与快捷入口，可随时在活跃远程画面与主工作台之间无缝切换。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
-import { closeTab, fmtCode } from "../lib/actions";
+import { closeTab, fmtCode, updateAccountState } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
@@ -15,8 +15,10 @@ import { HostConnectedIndicator, QuickDropButton, ServerIndicator, SettingsButto
 import {
   IconClose,
   IconGrid,
+  IconLogout,
   IconMonitor,
   IconPlus,
+  IconUserCircle,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -98,9 +100,148 @@ export function TitleBar() {
             <SettingsButton />
           </>
         )}
+        {!authLocked && account?.enabled && account.loggedIn && <AccountMenuButton />}
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
     </header>
+  );
+}
+
+function AccountMenuButton() {
+  const t = useT();
+  const account = useStore((s) => s.account);
+  const app = useStore((s) => s.app);
+  const status = useStore((s) => {
+    const tState = s.tray?.hostServer.state;
+    return tState === "connected" ? "connected" : tState === "connecting" ? "connecting" : "offline";
+  });
+  const [open, setOpen] = useState(false);
+  const [switching, setSwitching] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!account?.enabled || !account.loggedIn) return null;
+
+  const mask = (p: string) => p.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3");
+  const maskedPhone = account.phone ? mask(account.phone) : t("settings.tab.account");
+  const saved = account.savedAccounts ?? [];
+
+  const handleLogout = async () => {
+    if (!api.account || loggingOut) return;
+    setLoggingOut(true);
+    try {
+      const next = await api.account.logout();
+      updateAccountState(next);
+      setOpen(false);
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const handleSwitch = async (userId: string) => {
+    if (!api.account || switching) return;
+    setSwitching(userId);
+    try {
+      const next = await api.account.switchSavedAccount(userId);
+      updateAccountState(next);
+      setOpen(false);
+    } finally {
+      setSwitching(null);
+    }
+  };
+
+  return (
+    <div
+      className="title-account-wrap"
+      ref={wrapRef}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        className={`title-account-btn ${open ? "on" : ""}`}
+        title={maskedPhone}
+        aria-label={t("settings.tab.account")}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <IconUserCircle size={18} />
+        <span className={`title-account-dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+      </button>
+
+      {open && (
+        <div className="uu-account-pop" role="menu">
+          <button
+            type="button"
+            className="uu-account-logout"
+            title={t("account.logoutBtn")}
+            aria-label={t("account.logoutBtn")}
+            disabled={loggingOut}
+            onClick={() => void handleLogout()}
+          >
+            <IconLogout size={16} />
+          </button>
+
+          <div className="uu-account-avatar">
+            <IconUserCircle size={28} />
+          </div>
+          <div className="uu-account-phone mono">{maskedPhone}</div>
+          <div className="uu-account-meta">
+            <span className={`dot ${status === "connected" ? "live" : status === "connecting" ? "connecting" : "closed"}`} />
+            <span>{account.offlineGrace ? t("account.statusOfflineGrace") : t("account.statusVerified")}</span>
+            {app?.hostname && <span className="muted">· {app.hostname}</span>}
+          </div>
+
+          {saved.length > 1 && (
+            <div className="uu-account-saved">
+              <div className="uu-account-saved-title">{t("account.savedAccountsTitle")}</div>
+              {saved.map((item) => (
+                <button
+                  key={item.userId}
+                  type="button"
+                  className={`uu-account-saved-row ${item.active ? "active" : ""}`}
+                  disabled={item.active || switching !== null}
+                  onClick={() => void handleSwitch(item.userId)}
+                >
+                  <span className="mono ellipsis">{mask(item.phone)}</span>
+                  <span className="uu-account-saved-tag">
+                    {item.active ? "当前" : switching === item.userId ? "…" : t("auth.switchSavedAccount")}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="uu-account-foot">
+            <button
+              type="button"
+              className="uu-account-link"
+              onClick={() => {
+                setOpen(false);
+                store.openSettings("sync");
+              }}
+            >
+              {t("settings.tab.account")}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -284,7 +425,7 @@ function SessionTab({
       aria-selected={active}
       data-session={s.id}
       className={`tab ${active ? "active" : ""} ${s.state}`}
-      title={`${name} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
+      title={`${name}\n${t("session.focusWindow")} · ${sessionStateText(s)}`}
       onPointerDown={(e) => onPress(e, s.id)}
       {...middleClickCloses(s.id)}
     >

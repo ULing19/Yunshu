@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -172,6 +173,7 @@ import app.airhand.android.ui.ContentMaxWidth
 import app.airhand.android.ui.QrImportDialog
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.QrShareDialog
+import app.airhand.android.ui.DeviceTunnelDialog
 import app.airhand.android.ui.RemoteExplorerDialog
 import app.airhand.android.ui.RemoteTerminalDialog
 import app.airhand.android.ui.cardBorder
@@ -396,6 +398,7 @@ fun ConnectTab(
     var confirmingPower by remember { mutableStateOf<Pair<SavedDevice, String>?>(null) }
     var explorerDevice by remember { mutableStateOf<SavedDevice?>(null) }
     var terminalDevice by remember { mutableStateOf<Pair<SavedDevice, String?>?>(null) }
+    var tunnelDevice by remember { mutableStateOf<SavedDevice?>(null) }
     var powerBusy by remember { mutableStateOf(false) }
     var deviceQuery by rememberSaveable { mutableStateOf("") }
     var headerMoreMenu by remember { mutableStateOf(false) }
@@ -1902,6 +1905,11 @@ fun ConnectTab(
                                                 } else {
                                                     null
                                                 },
+                                                onTunnel = if (OsKind.of(d.hostOs) != OsKind.IOS) {
+                                                    { tunnelDevice = d }
+                                                } else {
+                                                    null
+                                                },
                                                 onPower = if (PowerEligibility.supportsHost(OsKind.of(d.hostOs))) {
                                                     { action ->
                                                         if (action == "lock") {
@@ -1997,6 +2005,11 @@ fun ConnectTab(
                                             },
                                             onTerminal = if (OsKind.of(d.hostOs).let { it != OsKind.ANDROID && it != OsKind.IOS }) {
                                                 { terminalDevice = d to null }
+                                            } else {
+                                                null
+                                            },
+                                            onTunnel = if (OsKind.of(d.hostOs) != OsKind.IOS) {
+                                                { tunnelDevice = d }
                                             } else {
                                                 null
                                             },
@@ -2467,6 +2480,14 @@ fun ConnectTab(
         )
     }
 
+    tunnelDevice?.let { d ->
+        DeviceTunnelDialog(
+            device = d,
+            initialTab = 0,
+            onDismiss = { tunnelDevice = null },
+        )
+    }
+
     confirmingPower?.let { (d, action) ->
         val label = devicePowerLabel(action)
         val targetName = d.title().ifBlank { Code.format(d.code) }
@@ -2656,6 +2677,7 @@ private fun DevicePreviewCard(
     onUnlock: (() -> Unit)?,
     onExplorer: (() -> Unit)?,
     onTerminal: (() -> Unit)?,
+    onTunnel: (() -> Unit)?,
     onPower: ((String) -> Unit)?,
     onCopy: () -> Unit,
     onShareQr: () -> Unit,
@@ -2930,6 +2952,13 @@ private fun DevicePreviewCard(
                                 onClick = { menu = false; onTerminal() },
                             )
                         }
+                        if (onTunnel != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.tunnel_open_port_map)) },
+                                leadingIcon = { Icon(Icons.Outlined.Router, null) },
+                                onClick = { menu = false; onTunnel() },
+                            )
+                        }
                         if (onPower != null) {
                             HorizontalDivider()
                             DropdownMenuItem(
@@ -3194,6 +3223,7 @@ private fun DeviceRow(
     onUnlock: (() -> Unit)?,
     onExplorer: (() -> Unit)?,
     onTerminal: (() -> Unit)?,
+    onTunnel: (() -> Unit)?,
     onPower: ((String) -> Unit)?,
     onCopy: () -> Unit,
     onShareQr: () -> Unit,
@@ -3287,6 +3317,13 @@ private fun DeviceRow(
                                 text = { Text(stringResource(R.string.terminal_title)) },
                                 leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
                                 onClick = { menu = false; onTerminal() },
+                            )
+                        }
+                        if (onTunnel != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.tunnel_open_port_map)) },
+                                leadingIcon = { Icon(Icons.Outlined.Router, null) },
+                                onClick = { menu = false; onTunnel() },
                             )
                         }
                         if (onPower != null) {

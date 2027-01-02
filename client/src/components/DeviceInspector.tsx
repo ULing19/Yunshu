@@ -19,10 +19,12 @@ import {
   IconMonitor,
   IconMoon,
   IconPencil,
+  IconPlug,
   IconPower,
   IconQr,
   IconRefresh,
   IconStar,
+  IconTag,
   IconTerminal,
 } from "./Icons";
 import { netBadgeStyle, useIsDarkTheme } from "./SshWorkspace";
@@ -43,6 +45,7 @@ export function DeviceInspector({
   onViewOnly,
   onExplorer,
   onTerminal,
+  onTunnel,
   onGroupDevice,
   onPowerDevice,
   onUnlockDevice,
@@ -66,6 +69,7 @@ export function DeviceInspector({
   onViewOnly: (d: SavedDevice) => void;
   onExplorer: (d: SavedDevice) => void;
   onTerminal: (d: SavedDevice) => void;
+  onTunnel: (d: SavedDevice) => void;
   onGroupDevice: (d: SavedDevice) => void;
   onPowerDevice: (d: SavedDevice, action: PowerAction) => void;
   onUnlockDevice: (d: SavedDevice) => void;
@@ -164,7 +168,7 @@ export function DeviceInspector({
               <span>编辑主机</span>
             </button>
             <button type="button" className="inspector-tile" onClick={() => onGroupSsh(h)}>
-              <IconFolder size={14} />
+              <IconTag size={14} />
               <span>{h.group || "设置分组"}</span>
             </button>
             <button type="button" className="inspector-tile" disabled={powerBusy} onClick={() => onPowerSsh(h, "restart")}>
@@ -199,6 +203,7 @@ export function DeviceInspector({
       onViewOnly={() => onViewOnly(selection.device)}
       onExplorer={() => onExplorer(selection.device)}
       onTerminal={() => onTerminal(selection.device)}
+      onTunnel={() => onTunnel(selection.device)}
       onGroup={() => onGroupDevice(selection.device)}
       onPower={(a) => onPowerDevice(selection.device, a)}
       onUnlock={() => onUnlockDevice(selection.device)}
@@ -222,6 +227,7 @@ function DeviceInspectorBody({
   onViewOnly,
   onExplorer,
   onTerminal,
+  onTunnel,
   onGroup,
   onPower,
   onUnlock,
@@ -241,6 +247,7 @@ function DeviceInspectorBody({
   onViewOnly: () => void;
   onExplorer: () => void;
   onTerminal: () => void;
+  onTunnel: () => void;
   onGroup: () => void;
   onPower: (action: PowerAction) => void;
   onUnlock: () => void;
@@ -386,8 +393,14 @@ function DeviceInspectorBody({
               </button>
             </>
           )}
+          {platform !== "ios" && (
+            <button type="button" className="inspector-tile" disabled={off} onClick={onTunnel}>
+              <IconPlug size={14} />
+              <span>{t("tunnel.shortTitle")}</span>
+            </button>
+          )}
           <button type="button" className="inspector-tile" onClick={onGroup}>
-            <IconFolder size={14} />
+            <IconTag size={14} />
             <span>{d.group || "设置分组"}</span>
           </button>
           {isSixDigitCode(d.code) && (

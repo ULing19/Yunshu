@@ -143,6 +143,8 @@ interface State {
   autoClipboardSync: boolean;
   /** 手机端会话画面顶部是否常驻显示实时延迟/帧率/连接路径浮层 */
   showStats: boolean;
+  /** 远控工具栏与子菜单统一透明度（35..100，默认 88） */
+  overlayOpacity: number;
   /** 设备列表是否为同账号在线设备静默预载加密预览画面（可选设置） */
   devicePreview: boolean;
   /** 用户跳过中转服务器引导，仅使用局域网 / Tailscale 零中转直连 */
@@ -165,10 +167,11 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const MUTE_HOST_AUDIO_KEY = "airhand.muteHostAudio";
 const AUTO_CLIPBOARD_SYNC_KEY = "airhand.autoClipboardSync";
 const SHOW_STATS_KEY = "airhand.showStats";
+const OVERLAY_OPACITY_KEY = "airhand.overlayOpacity";
 const DEVICE_PREVIEW_KEY = "airhand.devicePreview";
 const SKIP_RELAY_ONBOARDING_KEY = "airhand.skipRelayOnboarding";
 const PREF_KEYS = [AUTO_KEYBOARD_KEY, ENHANCE_KEY, LOCAL_CURSOR_KEY, SCROLL_STYLE_KEY,
-  MUTE_HOST_AUDIO_KEY, AUTO_CLIPBOARD_SYNC_KEY, SHOW_STATS_KEY, DEVICE_PREVIEW_KEY, THEME_STORAGE_KEY];
+  MUTE_HOST_AUDIO_KEY, AUTO_CLIPBOARD_SYNC_KEY, SHOW_STATS_KEY, OVERLAY_OPACITY_KEY, DEVICE_PREVIEW_KEY, THEME_STORAGE_KEY];
 const PENDING_PREFS_KEY = "airhand.pendingPreferences";
 let preferenceScope = "";
 let onPreferencesChanged: (() => void) | undefined;
@@ -311,6 +314,16 @@ export function loadShowStats(): boolean {
   }
 }
 
+export function loadOverlayOpacity(): number {
+  try {
+    const raw = Number(readLocal(OVERLAY_OPACITY_KEY));
+    if (Number.isFinite(raw) && raw >= 35 && raw <= 100) return Math.round(raw);
+    return 88;
+  } catch {
+    return 88;
+  }
+}
+
 export function loadDevicePreview(): boolean {
   try {
     return readLocal(DEVICE_PREVIEW_KEY) !== "0";
@@ -349,6 +362,7 @@ function loadPreferences() {
     muteHostAudio: loadMuteHostAudio(),
     autoClipboardSync: loadAutoClipboardSync(),
     showStats: loadShowStats(),
+    overlayOpacity: loadOverlayOpacity(),
     devicePreview: loadDevicePreview(),
   };
 }
@@ -606,6 +620,14 @@ export const store = {
     set({ showStats });
     notePreferenceChange("shared.showStats");
   },
+  /** 远控工具栏与子菜单统一透明度（35..100） */
+  setOverlayOpacity: (raw: number) => {
+    const overlayOpacity = Math.max(35, Math.min(100, Math.round(raw)));
+    if (overlayOpacity === state.overlayOpacity) return;
+    saveLocal(OVERLAY_OPACITY_KEY, String(overlayOpacity));
+    set({ overlayOpacity });
+    notePreferenceChange("shared.overlayOpacity");
+  },
   /** 设备列表是否为在线设备预载低分辨率加密预览画面 */
   setDevicePreview: (devicePreview: boolean) => {
     if (devicePreview === state.devicePreview) return;
@@ -753,6 +775,7 @@ export function exportFrontendPrefs(): FrontendPrefs {
       muteHostAudio: state.muteHostAudio,
       autoClipboardSync: state.autoClipboardSync,
       showStats: state.showStats,
+      overlayOpacity: state.overlayOpacity,
       devicePreview: state.devicePreview,
       autoKeyboard: state.autoKeyboard,
       themeMode: state.themeMode,
@@ -795,6 +818,9 @@ function applyPreferences(
     if (typeof shared.muteHostAudio === "boolean") store.setMuteHostAudio(shared.muteHostAudio);
     if (typeof shared.autoClipboardSync === "boolean") store.setAutoClipboardSync(shared.autoClipboardSync);
     if (typeof shared.showStats === "boolean") store.setShowStats(shared.showStats);
+    if (typeof shared.overlayOpacity === "number" && Number.isFinite(shared.overlayOpacity)) {
+      store.setOverlayOpacity(shared.overlayOpacity);
+    }
     if (typeof shared.devicePreview === "boolean") store.setDevicePreview(shared.devicePreview);
     if (typeof shared.themeMode === "string" && THEME_MODES.includes(shared.themeMode as ThemeMode)) {
       store.setThemeMode(shared.themeMode as ThemeMode);

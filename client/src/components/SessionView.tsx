@@ -191,6 +191,7 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   useSession(s);
   const storeImmersive = useStore((st) => st.immersive);
   const immersive = hostWindow ? hostWindow.fullscreen : storeImmersive;
+  const overlayOpacity = useStore((st) => st.overlayOpacity);
   const ownerWin = hostWindow?.win ?? window;
   const ownerDoc = hostWindow?.doc ?? document;
   useEffect(() => {
@@ -1009,7 +1010,10 @@ export function SessionView({ s, hostWindow = null }: { s: RemoteSession; hostWi
   }
 
   return (
-    <div className={`session-view ${IOS ? "phone-session" : immersive ? "immersive" : ""}`}>
+    <div
+      className={`session-view ${IOS ? "phone-session" : immersive ? "immersive" : ""}`}
+      style={{ "--session-overlay-alpha": overlayOpacity / 100 } as React.CSSProperties}
+    >
       {!IOS && immersive && <div className="hot-edge" />}
       {!IOS && <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
@@ -1566,6 +1570,7 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
 /** 显示方式：适应窗口 / 原始大小 / 本地放大，以及原始大小时的滚屏方式（见 scroll-style.ts） */
 function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const scrollStyle = useStore((st) => st.scrollStyle);
+  const overlayOpacity = useStore((st) => st.overlayOpacity);
   // 放大时只用滚动条（自动滚动、边缘滚动只用在 1:1）：滚屏方式先不能选，原因写在 title 里
   const zoomed = s.scaleMode === "native" && s.zoom !== 1;
   return (
@@ -1625,6 +1630,21 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           </button>
         ))}
       </>}
+      <div className="dd-sep" />
+      <label className="overlay-opacity-row">
+        <div className="overlay-opacity-head">
+          <span>{t("session.overlayOpacity")}</span>
+          <span className="mono">{overlayOpacity}%</span>
+        </div>
+        <input
+          type="range"
+          min={35}
+          max={100}
+          step={5}
+          value={overlayOpacity}
+          onChange={(e) => store.setOverlayOpacity(Number(e.target.value))}
+        />
+      </label>
     </Dropdown>
   );
 }

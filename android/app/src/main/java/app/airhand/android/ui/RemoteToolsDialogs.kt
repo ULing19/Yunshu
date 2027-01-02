@@ -125,6 +125,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -304,8 +305,8 @@ private fun FullScreenModalContainer(
 }
 
 internal const val FS_CHUNK = 192 * 1024
-private const val PREVIEW_TEXT_LIMIT = 512 * 1024L
-private const val PREVIEW_MEDIA_LIMIT = 24 * 1024 * 1024L
+internal const val PREVIEW_TEXT_LIMIT = 512 * 1024L
+internal const val PREVIEW_MEDIA_LIMIT = 24 * 1024 * 1024L
 private const val TERM_MAX_CHARS = 100_000
 
 internal data class RemoteFsRoot(val label: String, val path: String, val kind: String)
@@ -474,7 +475,7 @@ internal fun localizedFsRootLabel(kind: String, rawLabel: String): String = when
     else -> rawLabel
 }
 
-private enum class AndroidPreviewKind { IMAGE, TEXT, PDF, MEDIA }
+internal enum class AndroidPreviewKind { IMAGE, TEXT, PDF, MEDIA }
 
 private val IMG_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "ico")
 private val PDF_EXTS = setOf("pdf")
@@ -485,7 +486,7 @@ private val TEXT_EXTS = setOf(
     "c", "h", "cpp", "hpp", "cs", "go", "rb", "php", "sh", "bash", "ps1", "bat", "cmd", "sql", "html", "css",
 )
 
-private fun previewKindFor(name: String): AndroidPreviewKind? {
+internal fun previewKindFor(name: String): AndroidPreviewKind? {
     val ext = name.substringAfterLast('.', "").lowercase()
     if (ext in IMG_EXTS) return AndroidPreviewKind.IMAGE
     if (ext in PDF_EXTS) return AndroidPreviewKind.PDF
@@ -667,12 +668,133 @@ internal suspend fun acquireToolLink(app: AirhandApp, device: SavedDevice): Resu
         Result.failure(IllegalStateException("timeout"))
     }
 
-private sealed interface AndroidPreviewState {
+internal sealed interface AndroidPreviewState {
     data class Loading(val entry: RemoteFsEntry, val progress: String) : AndroidPreviewState
     data class TextDoc(val entry: RemoteFsEntry, val text: String, val truncated: Boolean) : AndroidPreviewState
     data class ImageDoc(val entry: RemoteFsEntry, val bitmap: Bitmap) : AndroidPreviewState
     data class PdfDoc(val entry: RemoteFsEntry, val pages: List<Bitmap>) : AndroidPreviewState
     data class Error(val entry: RemoteFsEntry, val message: String) : AndroidPreviewState
+}
+
+@Composable
+internal fun FilePreviewOverlay(
+    state: AndroidPreviewState,
+    onCopyText: (String) -> Unit,
+    onSendToOther: (() -> Unit)? = null,
+    onDownloadOpen: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val entry = when (state) {
+        is AndroidPreviewState.Loading -> state.entry
+        is AndroidPreviewState.TextDoc -> state.entry
+        is AndroidPreviewState.ImageDoc -> state.entry
+        is AndroidPreviewState.PdfDoc -> state.entry
+        is AndroidPreviewState.Error -> state.entry
+    }
+    var zoomed by remember(entry.path) { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.close))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fmtSize(entry.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (onSendToOther != null && !entry.isDir) {
+                        IconButton(onClick = onSendToOther) {
+                            Icon(Icons.AutoMirrored.Outlined.Send, stringResource(R.string.dp_send_to_other), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    if (state is AndroidPreviewState.TextDoc) {
+                        IconButton(onClick = { onCopyText(state.text) }) {
+                            Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy_code))
+                        }
+                    }
+                    if (onDownloadOpen != null && !entry.isDir) {
+                        IconButton(onClick = onDownloadOpen) {
+                            Icon(Icons.Outlined.Download, stringResource(R.string.explorer_download))
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                    when (state) {
+                        is AndroidPreviewState.Loading -> {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator()
+                                Text(state.progress, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        is AndroidPreviewState.Error -> {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(state.message, color = MaterialTheme.colorScheme.error)
+                                if (onDownloadOpen != null) {
+                                    Button(onClick = onDownloadOpen) {
+                                        Text(stringResource(R.string.explorer_download))
+                                    }
+                                }
+                            }
+                        }
+                        is AndroidPreviewState.TextDoc -> {
+                            SelectionContainer(Modifier.fillMaxSize()) {
+                                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                    if (state.truncated) {
+                                        Text(
+                                            stringResource(R.string.explorer_preview_truncated),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(bottom = 8.dp),
+                                        )
+                                    }
+                                    Text(state.text, fontFamily = Mono, fontSize = 12.sp, lineHeight = 18.sp)
+                                }
+                            }
+                        }
+                        is AndroidPreviewState.ImageDoc -> {
+                            Image(
+                                bitmap = state.bitmap.asImageBitmap(),
+                                contentDescription = state.entry.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) { zoomed = !zoomed }
+                                    .graphicsLayer(
+                                        scaleX = if (zoomed) 2.2f else 1f,
+                                        scaleY = if (zoomed) 2.2f else 1f,
+                                    ),
+                            )
+                        }
+                        is AndroidPreviewState.PdfDoc -> {
+                            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(state.pages) { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

@@ -38,12 +38,12 @@ import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -435,7 +435,7 @@ private fun PhoneHome(
                             colors = navColors,
                             icon = {
                                 BadgedBox(badge = { if (dropState.connected) Badge(containerColor = Brand.good) }) {
-                                    Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
+                                    Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.SwapHoriz else Icons.Outlined.SwapHoriz, null)
                                 }
                             },
                             label = { TabLabel(R.string.tab_transfer, R.string.transfer_files, tab == MainActivity.TAB_TRANSFER) },
@@ -565,7 +565,7 @@ private fun PhoneHome(
                         colors = railColors,
                         icon = {
                             BadgedBox(badge = { if (dropState.connected) Badge(containerColor = Brand.good) }) {
-                                Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder, null)
+                                Icon(if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.SwapHoriz else Icons.Outlined.SwapHoriz, null)
                             }
                         },
                         label = { TabLabel(R.string.tab_transfer, R.string.transfer_files, tab == MainActivity.TAB_TRANSFER) },
@@ -667,7 +667,7 @@ private fun PhoneHome(
                     )
                     CompactRailItem(
                         selected = tab == MainActivity.TAB_TRANSFER,
-                        icon = if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.Folder else Icons.Outlined.Folder,
+                        icon = if (tab == MainActivity.TAB_TRANSFER) Icons.Filled.SwapHoriz else Icons.Outlined.SwapHoriz,
                         labelRes = R.string.tab_transfer,
                         badge = dropState.connected,
                         onClick = { onTab(MainActivity.TAB_TRANSFER) },

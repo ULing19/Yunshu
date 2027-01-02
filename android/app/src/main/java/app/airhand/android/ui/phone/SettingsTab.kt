@@ -54,10 +54,13 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.HdrOn
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
@@ -69,6 +72,7 @@ import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Opacity
 import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -86,8 +90,10 @@ import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -362,7 +368,7 @@ fun SettingsTab(
                             app.updateSettings { it.copy(autoRotate = v) }
                         }
                         Toggle(
-                            Icons.Outlined.VisibilityOff,
+                            Icons.Outlined.Timer,
                             stringResource(R.string.floating_handle_auto_hide),
                             stringResource(R.string.floating_handle_auto_hide_desc),
                             s.floatingHandleAutoHide,
@@ -370,13 +376,13 @@ fun SettingsTab(
                             app.updateSettings { it.copy(floatingHandleAutoHide = v) }
                         }
                         Item(
-                            Icons.Outlined.Tune,
+                            Icons.Outlined.Opacity,
                             stringResource(R.string.floating_handle_opacity),
                             stringResource(R.string.percent, s.floatingHandleOpacity),
                         ) { dialog = "floatOpacity" }
                         if (isTabletLayout()) {
                             Toggle(
-                                Icons.Outlined.Tune,
+                                Icons.Outlined.ViewSidebar,
                                 stringResource(R.string.tablet_side_rails),
                                 stringResource(R.string.tablet_side_rails_desc),
                                 s.tabletSideRails,
@@ -813,7 +819,7 @@ fun SettingsTab(
                     SectionTitle(stringResource(R.string.cat_drop))
                     SettingsGroupCard {
                         Toggle(
-                            Icons.Outlined.PhotoCamera,
+                            Icons.Outlined.FolderOpen,
                             stringResource(R.string.transfer_float_menu),
                             stringResource(R.string.transfer_float_menu_desc),
                             s.transferFloatMenu,
@@ -867,7 +873,7 @@ fun SettingsTab(
                             app.updateSettings { it.copy(dropAutoPaste = v) }
                         }
                         Toggle(
-                            Icons.Outlined.CloudDownload,
+                            Icons.Outlined.DoneAll,
                             stringResource(R.string.drop_auto_accept),
                             stringResource(R.string.drop_auto_accept_desc),
                             s.dropAutoAccept,
@@ -1043,7 +1049,7 @@ fun SettingsTab(
                                 ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
                                 if (!BuildConfig.LOCK_SERVERS) {
                                     CheckRow(
-                                        Icons.Outlined.Dns,
+                                        Icons.Outlined.Hub,
                                         stringResource(R.string.webdav_sync_server),
                                         stringResource(R.string.webdav_sync_server_desc),
                                         s.webdavSyncServer,

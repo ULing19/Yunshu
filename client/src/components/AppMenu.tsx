@@ -44,7 +44,8 @@ import {
   IconCloudDownload,
   IconCloudUpload,
   IconCopy,
-  IconDrop,
+  IconTransfer,
+  IconUserCircle,
   IconExternal,
   IconFileText,
   IconKeyboard,
@@ -269,7 +270,7 @@ export function QuickDropButton() {
       title={t("titlebar.dropTipSimple")}
       onClick={() => store.setNavPage("drop")}
     >
-      <IconDrop size={14} />
+      <IconTransfer size={14} />
       <span>{t("titlebar.drop")}</span>
     </button>
   );
@@ -338,8 +339,8 @@ export function SettingsModal() {
     { id: "general", label: t("settings.tab.general"), icon: <IconSettings size={16} />, show: true },
     { id: "host", label: t("settings.tab.host"), icon: <IconMonitor size={16} />, show: hasHostTab },
     { id: "server", label: t("settings.tab.server"), icon: <IconServer size={16} />, show: hasServerTab },
-    { id: "drop", label: t("settings.tab.drop"), icon: <IconDrop size={16} />, show: hasDropTab },
-    { id: "sync", label: t("settings.tab.sync"), icon: <IconCloud size={16} />, show: hasSyncTab },
+    { id: "drop", label: t("settings.tab.drop"), icon: <IconTransfer size={16} />, show: hasDropTab },
+    { id: "sync", label: t("settings.tab.sync"), icon: <IconUserCircle size={16} />, show: hasSyncTab },
     {
       id: "updates",
       label: t("settings.tab.updates"),

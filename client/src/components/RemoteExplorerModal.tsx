@@ -18,17 +18,18 @@ import {
   type RemoteTarget,
 } from "../lib/remoteTools";
 import {
+  IconArrowUp,
   IconClose,
   IconCopy,
   IconDrop,
   IconEye,
-  IconFileText,
   IconFolder,
+  IconFolderPlus,
   IconPencil,
-  IconPlus,
   IconRefresh,
   IconTerminal,
 } from "./Icons";
+import { FileTypeIcon, inferFileIconKind } from "./FileIcons";
 
 interface PreviewState {
   entry: FsEntry;
@@ -377,7 +378,7 @@ export function RemoteExplorerModal({
             title={t("explorer.up")}
             aria-label={t("explorer.up")}
           >
-            ↑
+            <IconArrowUp size={15} />
           </button>
           <form
             className="fx-path"
@@ -413,7 +414,7 @@ export function RemoteExplorerModal({
             disabled={connecting || !cwd || !!busyTask}
             onClick={() => void createFolder()}
           >
-            <IconPlus size={13} />
+            <IconFolderPlus size={14} />
             <span>{t("explorer.mkdir")}</span>
           </button>
           <button
@@ -516,7 +517,7 @@ export function RemoteExplorerModal({
                       }}
                     >
                       <span className={`fx-row-icon ${entry.isDir ? "dir" : ""}`}>
-                        {entry.isDir ? <IconFolder size={16} /> : <IconFileText size={16} />}
+                        <FileTypeIcon kind={inferFileIconKind(entry.name, entry.isDir)} size={18} />
                       </span>
                       <span className="ellipsis fx-row-name">{entry.name}</span>
                       <span className="muted small mono fx-row-size">

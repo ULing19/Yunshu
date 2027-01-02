@@ -9,10 +9,11 @@ import {
 } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
-import { fmtBytes } from "../lib/remoteTools";
+import { fmtBytes, RemoteToolLink, type RemoteTarget, type TunnelSessionLike } from "../lib/remoteTools";
 import type { RemoteSession } from "../lib/session";
 import { useSession } from "../lib/store";
 import { IconCheck, IconClose, IconCopy, IconPlug, IconRefresh, IconTerminal, IconUsb } from "./Icons";
+import { IconEmptyBox } from "./FileIcons";
 
 type TabId = "ports" | "serial" | "usb";
 
@@ -61,13 +62,102 @@ function fmtVidPid(vid?: number | null, pid?: number | null): string | null {
 
 export function RemoteTunnelModal({
   s,
+  target,
   onClose,
 }: {
-  s: RemoteSession;
+  s?: RemoteSession;
+  target?: RemoteTarget;
+  onClose: () => void;
+}) {
+  if (s) {
+    return <LiveSessionTunnelModal s={s} onClose={onClose} />;
+  }
+  if (target) {
+    return <DeviceTargetTunnelModal target={target} onClose={onClose} />;
+  }
+  return null;
+}
+
+function LiveSessionTunnelModal({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+  useSession(s);
+  return <TunnelModalInner s={s} onClose={onClose} />;
+}
+
+function DeviceTargetTunnelModal({ target, onClose }: { target: RemoteTarget; onClose: () => void }) {
+  const t = useT();
+  const [link, setLink] = useState<RemoteToolLink | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    const tool = new RemoteToolLink();
+    const unsub = tool.addEventListener((ev) => {
+      if (alive && (ev.type === "hello" || ev.type === "tunnelRule" || ev.type === "tunnel")) {
+        setTick((n) => n + 1);
+      }
+    });
+    void tool
+      .connect(target)
+      .then(() => {
+        if (!alive) {
+          tool.dispose();
+          return;
+        }
+        setLink(tool);
+      })
+      .catch((e) => {
+        tool.dispose();
+        if (alive) setError(errorText(e));
+      });
+    return () => {
+      alive = false;
+      unsub();
+      tool.dispose();
+    };
+  }, [target]);
+
+  if (!link) {
+    return (
+      <div className="modal-backdrop tunnel-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+        <section className="modal tunnel-modal" style={{ maxWidth: 420 }} role="dialog" aria-modal="true">
+          <header className="tunnel-head">
+            <div className="tunnel-head-title">
+              <span className="tunnel-head-icon"><IconPlug size={18} /></span>
+              <div>
+                <h2>{target.name || t("tunnel.title")}</h2>
+                <p className="muted small">{t("tunnel.title")}</p>
+              </div>
+            </div>
+            <button type="button" className="icon-btn subtle" aria-label={t("common.close")} onClick={onClose}>
+              <IconClose size={17} />
+            </button>
+          </header>
+          <div className="tunnel-body" style={{ padding: "32px 20px", textAlign: "center" }}>
+            {error ? (
+              <div className="tunnel-banner err" style={{ justifyContent: "center" }}>{error}</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+                <span className="spinner" />
+                <span className="muted small">{t("session.connecting")}</span>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+  return <TunnelModalInner s={link} onClose={onClose} />;
+}
+
+function TunnelModalInner({
+  s,
+  onClose,
+}: {
+  s: TunnelSessionLike;
   onClose: () => void;
 }) {
   const t = useT();
-  useSession(s);
   const backdropRef = useRef<HTMLDivElement>(null);
 
   const [tab, setTab] = useState<TabId>("ports");
@@ -479,8 +569,14 @@ export function RemoteTunnelModal({
               <IconUsb size={18} />
             </span>
             <div>
-              <h2>{t("tunnel.title")}</h2>
-              <p className="muted small">{t("tunnel.subtitle", { host: s.hostName || s.code })}</p>
+              <h2 style={{ display: "inline-flex", alignItems: "center" }}>
+                <span>{s.hostName || t("tunnel.title")}</span>
+                <span className="tunnel-conn-dot">
+                  <span className="dot live" />
+                  <span>{t("tunnel.connected")}</span>
+                </span>
+              </h2>
+              <p className="muted small">{t("tunnel.title")}</p>
             </div>
           </div>
           <div className="tunnel-head-actions">
@@ -998,11 +1094,78 @@ export function RemoteTunnelModal({
           {/* 活跃隧道与已映射设备列表 */}
           <div className="tunnel-active-wrap">
             <div className="tunnel-active-head">
-              <strong>{t("tunnel.activeRules")}</strong>
+              <strong>{tab === "ports" ? t("tunnel.mapList") : t("tunnel.activeRules")}</strong>
               <span className="muted small">{filteredRules.length}</span>
             </div>
             {filteredRules.length === 0 ? (
-              <div className="tunnel-empty">{t("tunnel.noRules")}</div>
+              <div className="tunnel-map-empty">
+                <IconEmptyBox size={80} />
+                <span>{t("tunnel.noRules")}</span>
+              </div>
+            ) : tab === "ports" ? (
+              <div className="tunnel-map-table-wrap">
+                <table className="tunnel-map-table">
+                  <thead>
+                    <tr>
+                      <th>{t("tunnel.colName")}</th>
+                      <th>{t("tunnel.colLocalPort")}</th>
+                      <th>{t("tunnel.colTargetAddr")}</th>
+                      <th>{t("tunnel.colTargetPort")}</th>
+                      <th>{t("tunnel.colStatus")}</th>
+                      <th>{t("tunnel.colAction")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRules.map((r) => {
+                      const isFwd = r.direction === "forward";
+                      const listenHost = isFwd ? (r.localHost || "127.0.0.1") : "127.0.0.1";
+                      const listenPort = isFwd ? r.localPort : r.remotePort;
+                      const endpoint = `${listenHost}:${listenPort}`;
+                      const targetAddr = isFwd ? r.remoteHost : r.localHost;
+                      const targetPort = isFwd ? r.remotePort : r.localPort;
+                      return (
+                        <tr key={r.ruleId}>
+                          <td>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <strong>{r.label || endpoint}</strong>
+                              <span className="tunnel-badge">{isFwd ? t("tunnel.badgeForward") : t("tunnel.badgeReverse")}</span>
+                            </div>
+                          </td>
+                          <td className="mono">{listenPort > 0 ? listenPort : "—"}</td>
+                          <td className="mono">{targetAddr || "127.0.0.1"}</td>
+                          <td className="mono">{targetPort > 0 ? targetPort : "—"}</td>
+                          <td>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <span className={`tunnel-state-dot ${r.state}`} />
+                              <span>{r.error ? r.error : r.state}</span>
+                            </span>
+                          </td>
+                          <td>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              {listenPort > 0 && (
+                                <button
+                                  type="button"
+                                  className="ghost-btn small"
+                                  onClick={() => void copyText(`ep-${r.ruleId}`, endpoint)}
+                                >
+                                  {copiedKey === `ep-${r.ruleId}` ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ghost-btn small danger"
+                                onClick={() => void handleStopRule(r)}
+                              >
+                                {t("tunnel.stop")}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             ) : (
               <div className="tunnel-rule-list">
                 {filteredRules.map((r) => {

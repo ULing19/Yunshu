@@ -29,6 +29,7 @@ import {
   IconMoon,
   IconMore,
   IconPencil,
+  IconPlug,
   IconPower,
   IconQr,
   IconRefresh,
@@ -36,6 +37,7 @@ import {
   IconServer,
   IconShield,
   IconStar,
+  IconTag,
   IconTerminal,
   IconWarn,
 } from "./Icons";
@@ -46,6 +48,7 @@ import { Popover } from "./Popover";
 import { QualityPicker } from "./QualityPicker";
 import { RemoteExplorerModal } from "./RemoteExplorerModal";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
+import { RemoteTunnelModal } from "./RemoteTunnelModal";
 import { netBadgeStyle, SshHostEditorModal, SshQuickConnectPanel, useIsDarkTheme } from "./SshWorkspace";
 import { classifyHostNetwork, sshStore, useSshStore, type DiscoveredSshHost, type SshHostProfile } from "../lib/sshClient";
 import { targetFromDevice, type RemoteTarget } from "../lib/remoteTools";
@@ -1171,6 +1174,7 @@ export function MyDevices({
   const [powerBusy, setPowerBusy] = useState(false);
   const [explorerTarget, setExplorerTarget] = useState<RemoteTarget | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
+  const [tunnelTarget, setTunnelTarget] = useState<RemoteTarget | null>(null);
   const [groupEditTarget, setGroupEditTarget] = useState<
     | { kind: "device"; device: SavedDevice }
     | { kind: "ssh"; host: SshHostProfile }
@@ -1523,7 +1527,7 @@ export function MyDevices({
         }}
       >
         <span className="dd-main">
-          <IconFolder size={14} />
+          <IconTag size={14} />
           <span>{h.group ? `分组：${h.group}` : "设置分组"}</span>
         </span>
       </button>
@@ -1607,6 +1611,10 @@ export function MyDevices({
       onTerminal: () => {
         setMenuCode(null);
         setTerminalTarget({ target: targetFromDevice(d) });
+      },
+      onTunnel: () => {
+        setMenuCode(null);
+        setTunnelTarget(targetFromDevice(d));
       },
       onGroup: () => {
         setMenuCode(null);
@@ -2166,6 +2174,7 @@ export function MyDevices({
               onViewOnly={(d) => onViewOnly(d)}
               onExplorer={(d) => setExplorerTarget(targetFromDevice(d))}
               onTerminal={(d) => setTerminalTarget({ target: targetFromDevice(d) })}
+              onTunnel={(d) => setTunnelTarget(targetFromDevice(d))}
               onGroupDevice={(d) => {
                 setGroupEditTarget({ kind: "device", device: d });
                 setGroupEditInput(d.group?.trim() || "");
@@ -2382,6 +2391,12 @@ export function MyDevices({
           onClose={() => setTerminalTarget(null)}
         />
       )}
+      {tunnelTarget && (
+        <RemoteTunnelModal
+          target={tunnelTarget}
+          onClose={() => setTunnelTarget(null)}
+        />
+      )}
       {confirmPower && (
         <DevicePowerDialog device={deviceTitle(confirmPower.device)} action={confirmPower.action}
           choose={action => requestPower(confirmPower.device, action)} send={action => void executePower(confirmPower.device, action)}
@@ -2463,6 +2478,7 @@ interface DeviceItemProps {
   onViewOnly: () => void;
   onExplorer: () => void;
   onTerminal: () => void;
+  onTunnel: () => void;
   onGroup: () => void;
   onPower: (action: PowerAction) => void;
   onUnlock: () => void;
@@ -2483,6 +2499,7 @@ function DeviceActionMenu({
   onViewOnly,
   onExplorer,
   onTerminal,
+  onTunnel,
   onGroup,
   onPower,
   onUnlock,
@@ -2504,6 +2521,7 @@ function DeviceActionMenu({
   onViewOnly: () => void;
   onExplorer: () => void;
   onTerminal: () => void;
+  onTunnel: () => void;
   onGroup: () => void;
   onPower: (action: PowerAction) => void;
   onUnlock: () => void;
@@ -2570,10 +2588,18 @@ function DeviceActionMenu({
           </button>
         </>
       )}
+      {platform !== "ios" && (
+        <button type="button" className="dd-item" disabled={off} onClick={onTunnel}>
+          <span className="dd-main">
+            <IconPlug size={14} />
+            <span>{t("tunnel.shortTitle")}</span>
+          </span>
+        </button>
+      )}
       <div className="dd-sep" />
       <button type="button" className="dd-item" onClick={onGroup}>
         <span className="dd-main">
-          <IconFolder size={14} />
+          <IconTag size={14} />
           <span>{d.group ? `分组：${d.group}` : "设置分组"}</span>
         </span>
       </button>
@@ -2710,6 +2736,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
     onViewOnly,
     onExplorer,
     onTerminal,
+    onTunnel,
     onGroup,
     onPower,
     onUnlock,
@@ -2969,6 +2996,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
                   onViewOnly={onViewOnly}
                   onExplorer={onExplorer}
                   onTerminal={onTerminal}
+                  onTunnel={onTunnel}
                   onGroup={onGroup}
                   onPower={onPower}
                   onUnlock={onUnlock}
@@ -3007,6 +3035,7 @@ function DeviceRowItem({
   onViewOnly,
   onExplorer,
   onTerminal,
+  onTunnel,
   onGroup,
   onPower,
   onUnlock,
@@ -3143,6 +3172,7 @@ function DeviceRowItem({
                 onViewOnly={onViewOnly}
                 onExplorer={onExplorer}
                 onTerminal={onTerminal}
+                onTunnel={onTunnel}
                 onGroup={onGroup}
                 onPower={onPower}
                 onUnlock={onUnlock}

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,9 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.OtgUsbBridge
+import app.airhand.android.data.SavedDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,10 +156,100 @@ private fun usbKindLabelRes(kind: String?): Int = when (kind) {
  * 2) 内网端口转发：正向（远端/远端局域网 -> 手机本机）与反向（手机 -> 电脑）TCP 映射；
  * 3) 远端外设：查看并一键映射被控电脑上的串口与 USB 外设。
  */
+/**
+ * Standalone entry point for opening Port Mapping / OTG / Remote Peripherals directly
+ * from a device card without entering full remote desktop control.
+ */
+@Composable
+fun DeviceTunnelDialog(
+    device: SavedDevice,
+    initialTab: Int = 0,
+    onDismiss: () -> Unit,
+) {
+    val app = AirhandApp.instance
+    val c = MaterialTheme.colorScheme
+    var handle by remember(device.code) { mutableStateOf<ToolLinkHandle?>(null) }
+    var errorMsg by remember(device.code) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(device.code) {
+        onDispose {
+            handle?.close()
+            handle = null
+        }
+    }
+
+    LaunchedEffect(device.code) {
+        errorMsg = null
+        val res = acquireToolLink(app, device)
+        if (res.isSuccess) {
+            handle = res.getOrNull()
+        } else {
+            errorMsg = res.exceptionOrNull()?.message ?: "connect failed"
+        }
+    }
+
+    val active = handle
+    if (active != null) {
+        TunnelToolsDialog(
+            session = active.session,
+            initialTab = initialTab,
+            onDismiss = onDismiss,
+        )
+    } else {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = c.surfaceContainer,
+                border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = 420.dp),
+            ) {
+                Column(
+                    Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Router, null, tint = c.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            device.title().ifBlank { device.code },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Outlined.Close, stringResource(R.string.close), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    if (errorMsg != null) {
+                        Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = c.error)
+                        OutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+                    } else {
+                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        Text(
+                            stringResource(R.string.session_connecting, device.title().ifBlank { device.code }),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TunnelToolsDialog(
     session: RemoteSession,
+    initialTab: Int = 0,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -164,7 +258,7 @@ fun TunnelToolsDialog(
     val hostName by session.hostName.collectAsState()
     val c = MaterialTheme.colorScheme
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = OTG, 1 = Ports, 2 = Remote
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) } // 0 = Ports, 1 = OTG, 2 = Remote
     var otgDevices by remember { mutableStateOf<List<OtgUsbBridge.OtgDeviceItem>>(emptyList()) }
     var remoteReport by remember { mutableStateOf<RemoteDeviceReport?>(null) }
     var baud by remember { mutableIntStateOf(115200) }
@@ -355,15 +449,32 @@ fun TunnelToolsDialog(
                         Icon(Icons.Outlined.Usb, null, tint = c.primary, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                hostName.ifBlank { session.code },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF10B981)))
+                                Text(
+                                    stringResource(R.string.tunnel_connected),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF10B981),
+                                )
+                            }
+                        }
                         Text(
                             stringResource(R.string.tunnel_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            stringResource(R.string.tunnel_subtitle, hostName.ifBlank { session.code }),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.onSurfaceVariant,
                             maxLines = 1,
@@ -382,8 +493,8 @@ fun TunnelToolsDialog(
                 Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                     YunshuSegmentedBar(
                         items = listOf(
-                            YunshuSegment(stringResource(R.string.tunnel_tab_otg), Icons.Outlined.Usb),
                             YunshuSegment(stringResource(R.string.tunnel_tab_ports), Icons.Outlined.Router),
+                            YunshuSegment(stringResource(R.string.tunnel_tab_otg), Icons.Outlined.Usb),
                             YunshuSegment(stringResource(R.string.tunnel_tab_remote), Icons.Outlined.Terminal),
                         ),
                         selectedIndex = activeTab,
@@ -435,7 +546,7 @@ fun TunnelToolsDialog(
                     }
 
                     when (activeTab) {
-                        0 -> {
+                        1 -> {
                             // OTG 共享给被控电脑（烧录 / 调试 / USB/IP）
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -627,7 +738,7 @@ fun TunnelToolsDialog(
                             }
                         }
 
-                        1 -> {
+                        0 -> {
                             // 双向内网端口转发
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),

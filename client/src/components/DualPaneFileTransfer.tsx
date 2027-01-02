@@ -31,7 +31,9 @@ import {
 } from "../lib/remoteTools";
 import { useRemoteDevices, useStore } from "../lib/store";
 import {
+  IconArrowLeft,
   IconArrowRight,
+  IconArrowUp,
   IconCheck,
   IconChevron,
   IconClose,
@@ -39,18 +41,23 @@ import {
   IconDrop,
   IconExternal,
   IconEye,
+  IconEyeOff,
   IconFileText,
   IconFolder,
+  IconFolderPlus,
   IconInfo,
   IconMonitor,
+  IconPause,
   IconPencil,
-  IconPlus,
+  IconPlay,
   IconRefresh,
   IconSearch,
   IconServer,
   IconSwap,
   IconTerminal,
+  IconTrash,
 } from "./Icons";
+import { FileTypeIcon, IconEmptyBox, inferFileIconKind } from "./FileIcons";
 import { RemoteTerminalModal } from "./RemoteTerminalModal";
 
 export interface IncomingOfferItem {
@@ -135,6 +142,7 @@ interface TransferTask {
 }
 
 interface PreviewState {
+  side: "left" | "right";
   adapter: FsAdapter;
   entry: FsEntry;
   kind: Exclude<PreviewKind, null>;
@@ -412,7 +420,6 @@ function PaneView({
   selectedId,
   otherId,
   onSelectId,
-  onSwapPanes,
   adapter,
   cwd,
   sep,
@@ -429,6 +436,7 @@ function PaneView({
   onDelete,
   onPreview,
   onSendSelected,
+  onSendOne,
   onDropFromOtherPane,
   onUploadLocalFiles,
   onQuickSendFiles,
@@ -441,7 +449,6 @@ function PaneView({
   selectedId: string;
   otherId: string;
   onSelectId: (id: string) => void;
-  onSwapPanes: () => void;
   adapter: FsAdapter | null;
   cwd: string;
   sep: string;
@@ -458,6 +465,7 @@ function PaneView({
   onDelete: (entry: FsEntry) => Promise<void>;
   onPreview: (entry: FsEntry) => void;
   onSendSelected: () => void;
+  onSendOne?: (entry: FsEntry) => void;
   onDropFromOtherPane: () => void;
   onUploadLocalFiles: (files: File[]) => void;
   onQuickSendFiles?: (files: File[], targetPeerId?: string | null) => void;
@@ -467,8 +475,14 @@ function PaneView({
 }) {
   const t = useT();
   const [filter, setFilter] = useState("");
+  const [batchMode, setBatchMode] = useState(!IOS);
+  const [showHidden, setShowHidden] = useState(false);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(cwd);
+  const [locOpen, setLocOpen] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  const locRef = useRef<HTMLDivElement | null>(null);
+  const prevEndpointRef = useRef(selectedId);
   const [dragOver, setDragOver] = useState(false);
   const [sortKey, setSortKey] = useState<"name" | "mtime" | "size">("mtime");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -538,6 +552,47 @@ function PaneView({
     setPathDraft(cwd);
   }, [cwd, refreshTick]);
 
+  useEffect(() => {
+    if (prevEndpointRef.current !== selectedId) {
+      prevEndpointRef.current = selectedId;
+      setHistory([]);
+      setLocOpen(false);
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!locOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!locRef.current?.contains(e.target as Node)) setLocOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLocOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [locOpen]);
+
+  const navigateWithHistory = (nextPath: string) => {
+    if (nextPath !== cwd) {
+      setHistory((h) => (h[h.length - 1] === cwd ? h : [...h.slice(-24), cwd]));
+    }
+    setLocOpen(false);
+    onNavigate(nextPath);
+  };
+
+  const goBack = () => {
+    setHistory((h) => {
+      if (h.length === 0) return h;
+      const prev = h[h.length - 1];
+      onNavigate(prev);
+      return h.slice(0, -1);
+    });
+  };
+
   const currentEp = endpoints.find((e) => e.id === selectedId);
   const isRoot = cwd === "";
 
@@ -559,7 +614,10 @@ function PaneView({
         .filter((item) => !q || item.entry.name.toLowerCase().includes(q));
     }
     const q = filter.trim().toLowerCase();
-    const list = entries.filter((e) => !q || e.name.toLowerCase().includes(q));
+    const list = entries.filter((e) => {
+      if (!showHidden && e.name.startsWith(".")) return false;
+      return !q || e.name.toLowerCase().includes(q);
+    });
     list.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       const mul = sortDir === "asc" ? 1 : -1;
@@ -571,7 +629,7 @@ function PaneView({
       return (am - bm) * mul;
     });
     return list.map((entry) => ({ entry, kind: entry.isDir ? "folder" : "file" }));
-  }, [isRoot, roots, entries, filter, sortKey, sortDir, t]);
+  }, [isRoot, roots, entries, filter, showHidden, sortKey, sortDir, t]);
 
   const selectableEntries = rows.filter((r) => !isRoot || r.kind !== "drive").map((r) => r.entry);
   const allChecked =
@@ -582,23 +640,23 @@ function PaneView({
     if (sep === "\\") {
       const clean = cwd.replace(/[\\/]+$/, "");
       if (/^[A-Za-z]:$/.test(clean)) {
-        onNavigate("");
+        navigateWithHistory("");
         return;
       }
       const idx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
       if (idx <= 2) {
-        onNavigate(`${clean.slice(0, 2)}\\`);
+        navigateWithHistory(`${clean.slice(0, 2)}\\`);
       } else {
-        onNavigate(clean.slice(0, idx));
+        navigateWithHistory(clean.slice(0, idx));
       }
     } else {
       const clean = cwd.replace(/\/+$/, "");
       if (!clean || clean === "/" || clean === "/storage/emulated/0") {
-        onNavigate("");
+        navigateWithHistory("");
         return;
       }
       const idx = clean.lastIndexOf("/");
-      onNavigate(idx <= 0 ? "" : clean.slice(0, idx));
+      navigateWithHistory(idx <= 0 ? "" : clean.slice(0, idx));
     }
   };
 
@@ -664,24 +722,62 @@ function PaneView({
         }
       }}
     >
-      {/* Pane Header: Custom Grouped Device Picker + Swap + Quick Toolbar */}
+      {/* Symmetrical UU Pane Header: Device + Side Badge + Send */}
       <div className="dp2-pane-head">
-        <DevicePicker
-          endpoints={endpoints}
-          selectedId={selectedId}
-          otherId={otherId}
-          otherSideLabel={t(side === "left" ? "dp.inRight" : "dp.inLeft")}
-          onSelect={onSelectId}
-        />
+        {side === "right" && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary dp2-head-send"
+            disabled={!canSend || selectedPaths.size === 0}
+            onClick={onSendSelected}
+          >
+            <IconArrowLeft size={12} />
+            <span>{t("dp.sendShort")}</span>
+          </button>
+        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+          {side === "right" && (
+            <span className={`dp2-side-badge ${selectedId === "local" ? "is-local" : "is-remote"}`}>
+              {t(selectedId === "local" ? "dp.badgeLocal" : "dp.badgeRemote")}
+            </span>
+          )}
+          <DevicePicker
+            endpoints={endpoints}
+            selectedId={selectedId}
+            otherId={otherId}
+            otherSideLabel={t(side === "left" ? "dp.inRight" : "dp.inLeft")}
+            onSelect={onSelectId}
+          />
+          {side === "left" && (
+            <span className={`dp2-side-badge ${selectedId === "local" ? "is-local" : "is-remote"}`}>
+              {t(selectedId === "local" ? "dp.badgeLocal" : "dp.badgeRemote")}
+            </span>
+          )}
+        </div>
+        {side === "left" && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary dp2-head-send"
+            disabled={!canSend || selectedPaths.size === 0}
+            onClick={onSendSelected}
+          >
+            <span>{t("dp.sendShort")}</span>
+            <IconArrowRight size={12} />
+          </button>
+        )}
+      </div>
 
+      {/* UU Unified Toolbar: ← ↑ ↻ 📁+ [此电脑 ⌄] [filter] */}
+      <div className="dp2-path-row">
         <div className="dp2-pane-tools">
           <button
             type="button"
-            className="icon-btn dp2-swap-btn"
-            title={t("dp.swapPanes")}
-            onClick={onSwapPanes}
+            className="icon-btn dp2-tool-btn"
+            title={t("dp.back")}
+            disabled={!adapter || history.length === 0}
+            onClick={goBack}
           >
-            <IconSwap size={13} />
+            <IconArrowLeft size={14} />
           </button>
           <button
             type="button"
@@ -690,16 +786,7 @@ function PaneView({
             disabled={!adapter || isRoot}
             onClick={goParent}
           >
-            <span style={{ fontSize: 13, lineHeight: 1 }}>↑</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn dp2-tool-btn"
-            title={t("dp.thisPc")}
-            disabled={!adapter}
-            onClick={() => onNavigate("")}
-          >
-            <IconFolder size={13} />
+            <IconArrowUp size={14} />
           </button>
           <button
             type="button"
@@ -717,7 +804,34 @@ function PaneView({
             disabled={!adapter || isRoot}
             onClick={() => setDialog({ kind: "mkdir", value: "" })}
           >
-            <IconPlus size={13} />
+            <IconFolderPlus size={14} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn dp2-tool-btn ${showHidden ? "on" : ""}`}
+            title={t("dp.showHidden")}
+            aria-label={t("dp.showHidden")}
+            aria-pressed={showHidden}
+            disabled={!adapter || isRoot}
+            onClick={() => setShowHidden((v) => !v)}
+          >
+            {showHidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
+          </button>
+          <button
+            type="button"
+            className={`dp2-toggle-pill ${batchMode ? "active" : ""}`}
+            aria-pressed={batchMode}
+            title={t(batchMode ? "dp.batchDone" : "dp.batchSelect")}
+            disabled={!adapter || isRoot}
+            onClick={() => {
+              setBatchMode((v) => {
+                if (v) onChangeSelected(new Set());
+                return !v;
+              });
+            }}
+          >
+            <IconCheck size={11} />
+            <span>{t(batchMode ? "dp.batchDone" : "dp.batchSelect")}</span>
           </button>
           {isDesktopRemote && onOpenTerminal && (
             <button
@@ -730,38 +844,77 @@ function PaneView({
             </button>
           )}
         </div>
-      </div>
 
-      {/* Path Bar + Inline Filter */}
-      <div className="dp2-path-row">
-        {editingPath ? (
-          <form
-            className="dp2-path-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setEditingPath(false);
-              onNavigate(pathDraft.trim());
-            }}
-          >
-            <input
-              autoFocus
-              className="sp-input dp2-path-input mono"
-              value={pathDraft}
-              onChange={(e) => setPathDraft(e.target.value)}
-              onBlur={() => setEditingPath(false)}
-              placeholder={t("explorer.pathPlaceholder")}
-            />
-          </form>
-        ) : (
+        <div className="dp2-loc-combo" ref={locRef}>
+          <FileTypeIcon kind={isRoot ? "drive" : "folder"} size={14} />
+          {editingPath ? (
+            <form
+              style={{ flex: 1, minWidth: 0, display: "flex" }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                setEditingPath(false);
+                navigateWithHistory(pathDraft.trim());
+              }}
+            >
+              <input
+                autoFocus
+                className="dp2-loc-input mono"
+                value={pathDraft}
+                onChange={(e) => setPathDraft(e.target.value)}
+                onBlur={() => setEditingPath(false)}
+                placeholder={t("explorer.pathPlaceholder")}
+              />
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="dp2-loc-input ellipsis"
+              style={{ textAlign: "left", cursor: "text" }}
+              title={cwd || t("dp.thisPc")}
+              onClick={() => setEditingPath(true)}
+            >
+              {cwd || t("dp.thisPc")}
+            </button>
+          )}
           <button
             type="button"
-            className="dp2-path-display"
-            title={cwd || t("dp.thisPc")}
-            onClick={() => setEditingPath(true)}
+            className="dp2-loc-drop-btn"
+            title={t("dp.thisPc")}
+            disabled={!adapter}
+            onClick={() => setLocOpen((v) => !v)}
           >
-            <span className="ellipsis mono">{cwd || t("dp.thisPc")}</span>
+            <IconChevron size={13} />
           </button>
-        )}
+          {locOpen && (
+            <div className="dp2-loc-menu" role="menu">
+              <button
+                type="button"
+                className={`dp2-loc-item ${isRoot ? "active" : ""}`}
+                onClick={() => navigateWithHistory("")}
+              >
+                <FileTypeIcon kind="drive" size={15} />
+                <span className="ellipsis">{t("dp.thisPc")}</span>
+              </button>
+              {roots.map((r) => {
+                const active = cwd.toLowerCase() === r.path.toLowerCase();
+                const label = rootDisplayLabel(r, t);
+                return (
+                  <button
+                    key={`${r.kind}:${r.path}`}
+                    type="button"
+                    className={`dp2-loc-item ${active ? "active" : ""}`}
+                    title={r.path}
+                    onClick={() => navigateWithHistory(r.path)}
+                  >
+                    <FileTypeIcon kind={inferFileIconKind(label, true, r.kind === "drive")} size={15} />
+                    <span className="ellipsis">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="dp2-filter-box">
           <IconSearch size={12} />
           <input
@@ -824,17 +977,19 @@ function PaneView({
           <table className="dp2-table">
             <thead>
               <tr>
-                <th className="dp2-col-chk">
-                  <input
-                    type="checkbox"
-                    checked={allChecked}
-                    disabled={selectableEntries.length === 0}
-                    onChange={() => {
-                      if (allChecked) onChangeSelected(new Set());
-                      else onChangeSelected(new Set(selectableEntries.map((e) => e.path)));
-                    }}
-                  />
-                </th>
+                {batchMode && (
+                  <th className="dp2-col-chk">
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      disabled={selectableEntries.length === 0}
+                      onChange={() => {
+                        if (allChecked) onChangeSelected(new Set());
+                        else onChangeSelected(new Set(selectableEntries.map((e) => e.path)));
+                      }}
+                    />
+                  </th>
+                )}
                 <th className="dp2-col-name">
                   <button type="button" className="dp2-sort-th" onClick={() => toggleSort("name")}>
                     <span>{t("dp.colName")}</span>
@@ -859,7 +1014,7 @@ function PaneView({
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="dp2-empty-cell muted small">
+                  <td colSpan={batchMode ? 5 : 4} className="dp2-empty-cell muted small">
                     {t("explorer.empty")}
                   </td>
                 </tr>
@@ -886,9 +1041,18 @@ function PaneView({
                         e.dataTransfer.effectAllowed = "copy";
                       }}
                       onClick={(e) => {
-                        if (!canSelect) return;
                         if ((e.target as HTMLElement).closest("input,button")) return;
-                        toggleOne(entry, idx, e.shiftKey);
+                        if (batchMode) {
+                          if (!canSelect) return;
+                          toggleOne(entry, idx, e.shiftKey);
+                        } else if (entry.isDir) {
+                          navigateWithHistory(entry.path);
+                        } else if (detectPreviewKind(entry.name)) {
+                          onPreview(entry);
+                        } else {
+                          setPropsCopied(false);
+                          setPropsTarget({ entry, kind });
+                        }
                       }}
                       onContextMenu={(e) => {
                         if (IOS) return;
@@ -900,28 +1064,43 @@ function PaneView({
                         openCtxAt(e.clientX, e.clientY, entry, kind);
                       }}
                       onDoubleClick={() => {
-                        if (entry.isDir) onNavigate(entry.path);
+                        if (entry.isDir) navigateWithHistory(entry.path);
                         else onPreview(entry);
                       }}
                     >
-                      <td className="dp2-col-chk">
-                        {canSelect ? (
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              toggleOne(entry, idx, (e.nativeEvent as MouseEvent).shiftKey)
-                            }
-                          />
-                        ) : null}
-                      </td>
+                      {batchMode && (
+                        <td className="dp2-col-chk">
+                          {canSelect ? (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                toggleOne(entry, idx, (e.nativeEvent as MouseEvent).shiftKey)
+                              }
+                            />
+                          ) : null}
+                        </td>
+                      )}
                       <td className="dp2-col-name">
                         <div className="dp2-name-cell">
                           <span className={`dp2-row-icon ${kind}`}>
-                            {entry.isDir ? <IconFolder size={14} /> : <IconFileText size={14} />}
+                            <FileTypeIcon kind={inferFileIconKind(entry.name, entry.isDir, kind === "drive")} size={17} />
                           </span>
                           <span className="ellipsis" title={entry.name}>{entry.name}</span>
                           <span className="dp2-row-ops">
+                            {!isRoot && canSend && onSendOne && (
+                              <button
+                                type="button"
+                                className="dp2-mini-op"
+                                title={t("dp.sendNow")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSendOne(entry);
+                                }}
+                              >
+                                {side === "left" ? <IconArrowRight size={11} /> : <IconArrowLeft size={11} />}
+                              </button>
+                            )}
                             {!isRoot && !entry.isDir && detectPreviewKind(entry.name) && (
                               <button
                                 type="button"
@@ -969,7 +1148,7 @@ function PaneView({
                                     setDialog({ kind: "delete", entry });
                                   }}
                                 >
-                                  <IconClose size={11} />
+                                  <IconTrash size={11} />
                                 </button>
                               </>
                             )}
@@ -993,11 +1172,25 @@ function PaneView({
 
       {/* Pane Footer Action Strip */}
       <div className="dp2-pane-foot">
-        <span className="small muted">
-          {selectedPaths.size > 0
-            ? t("dp.selectedCount", { count: selectedPaths.size })
-            : t("explorer.count", { count: rows.length })}
-        </span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <span className="small muted">
+            {batchMode && selectedPaths.size > 0
+              ? t("dp.selectedCount", { count: selectedPaths.size })
+              : t("explorer.count", { count: rows.length })}
+          </span>
+          {batchMode && selectableEntries.length > 0 && (
+            <button
+              type="button"
+              className="dp2-q-link"
+              onClick={() => {
+                if (allChecked) onChangeSelected(new Set());
+                else onChangeSelected(new Set(selectableEntries.map((e) => e.path)));
+              }}
+            >
+              {t(allChecked ? "dp.clearSelection" : "dp.selectAll")}
+            </button>
+          )}
+        </div>
         <div className="dp2-pane-foot-btns">
           <input
             ref={fileInputRef}
@@ -1024,26 +1217,6 @@ function PaneView({
             <IconDrop size={12} />
             <span>{t("dp.chooseLocal")}</span>
           </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={!canSend || selectedPaths.size === 0}
-            onClick={onSendSelected}
-          >
-            {side === "left" ? (
-              <>
-                <span>{t("dp.sendToRight")}</span>
-                <IconArrowRight size={12} />
-              </>
-            ) : (
-              <>
-                <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
-                  <IconArrowRight size={12} />
-                </span>
-                <span>{t("dp.sendToLeft")}</span>
-              </>
-            )}
-          </button>
         </div>
       </div>
 
@@ -1067,7 +1240,7 @@ function PaneView({
                   className="dp2-ctx-item"
                   onClick={() => {
                     setCtxMenu(null);
-                    if (entry.isDir) onNavigate(entry.path);
+                    if (entry.isDir) navigateWithHistory(entry.path);
                     else if (isLocal) void invoke("scandrop_open_file", { path: entry.path });
                     else if (canPreview) onPreview(entry);
                   }}
@@ -1100,7 +1273,7 @@ function PaneView({
                       window.setTimeout(() => onSendSelected(), 0);
                     }}
                   >
-                    <IconArrowRight size={14} />
+                    {side === "left" ? <IconArrowRight size={14} /> : <IconArrowLeft size={14} />}
                     <span className="dp2-ctx-item-label">
                       {t(side === "left" ? "dp.sendToRight" : "dp.sendToLeft")}
                     </span>
@@ -1169,7 +1342,7 @@ function PaneView({
                         setDialog({ kind: "delete", entry });
                       }}
                     >
-                      <IconClose size={14} />
+                      <IconTrash size={14} />
                       <span className="dp2-ctx-item-label">{t("explorer.delete")}</span>
                     </button>
                   </>
@@ -1214,7 +1387,7 @@ function PaneView({
                     setDialog({ kind: "mkdir", value: "" });
                   }}
                 >
-                  <IconPlus size={14} />
+                  <IconFolderPlus size={14} />
                   <span className="dp2-ctx-item-label">{t("explorer.mkdir")}</span>
                 </button>
               )}
@@ -1900,8 +2073,8 @@ export function DualPaneFileTransfer({
     }
   }, [expandAndRunTask, leftState.adapter, leftState.cwd, rightState.adapter, rightState.cwd, loadPaneDir]);
 
-  const enqueueFromPane = useCallback(
-    (fromSide: "left" | "right") => {
+  const enqueueEntries = useCallback(
+    (fromSide: "left" | "right", chosen: FsEntry[]) => {
       const src = fromSide === "left" ? leftState : rightState;
       const dst = fromSide === "left" ? rightState : leftState;
       const srcId = fromSide === "left" ? leftId : rightId;
@@ -1916,7 +2089,6 @@ export function DualPaneFileTransfer({
         onNotify(t("dp.sameDeviceWarn"));
         return;
       }
-      const chosen = src.entries.filter((e) => src.selected.has(e.path));
       if (chosen.length === 0) return;
       const newTasks: TransferTask[] = chosen.map((e) => ({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1943,6 +2115,15 @@ export function DualPaneFileTransfer({
       window.setTimeout(() => void pumpQueue(), 20);
     },
     [leftState, rightState, leftId, rightId, onNotify, t, pumpQueue],
+  );
+
+  const enqueueFromPane = useCallback(
+    (fromSide: "left" | "right") => {
+      const src = fromSide === "left" ? leftState : rightState;
+      const chosen = src.entries.filter((e) => src.selected.has(e.path));
+      enqueueEntries(fromSide, chosen);
+    },
+    [leftState, rightState, enqueueEntries],
   );
 
   const enqueueBrowserFiles = useCallback(
@@ -2146,18 +2327,18 @@ export function DualPaneFileTransfer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [preview, closePreview]);
-  const openPreview = async (adapter: FsAdapter, entry: FsEntry) => {
+  const openPreview = async (side: "left" | "right", adapter: FsAdapter, entry: FsEntry) => {
     const kind = detectPreviewKind(entry.name);
     if (!kind) return;
     setPreviewZoomed(false);
     setPreview((cur) => {
       if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
-      return { adapter, entry, kind, loading: true };
+      return { side, adapter, entry, kind, loading: true };
     });
     const limit = kind === "text" ? PREVIEW_TEXT_MAX_BYTES : PREVIEW_MEDIA_MAX_BYTES;
     try {
       if (kind !== "text" && entry.size > limit) {
-        setPreview({ adapter, entry, kind, loading: false, error: t("explorer.previewTooLarge", { max: fmtBytes(limit) }) });
+        setPreview({ side, adapter, entry, kind, loading: false, error: t("explorer.previewTooLarge", { max: fmtBytes(limit) }) });
         return;
       }
       const chunks: Uint8Array[] = [];
@@ -2189,6 +2370,7 @@ export function DualPaneFileTransfer({
       }
       if (kind === "text") {
         setPreview({
+          side,
           adapter,
           entry,
           kind,
@@ -2198,10 +2380,10 @@ export function DualPaneFileTransfer({
         });
       } else {
         const blobUrl = URL.createObjectURL(new Blob([merged.buffer as ArrayBuffer], { type: mimeForName(entry.name) }));
-        setPreview({ adapter, entry, kind, loading: false, blobUrl });
+        setPreview({ side, adapter, entry, kind, loading: false, blobUrl });
       }
     } catch (e) {
-      setPreview({ adapter, entry, kind, loading: false, error: errorText(e) });
+      setPreview({ side, adapter, entry, kind, loading: false, error: errorText(e) });
     }
   };
 
@@ -2285,7 +2467,6 @@ export function DualPaneFileTransfer({
           selectedId={leftId}
           otherId={rightId}
           onSelectId={setLeftId}
-          onSwapPanes={swapPanes}
           adapter={leftState.adapter}
           cwd={leftState.cwd}
           sep={leftState.sep}
@@ -2305,8 +2486,9 @@ export function DualPaneFileTransfer({
           onCreateFolder={leftOps.onCreateFolder}
           onRename={leftOps.onRename}
           onDelete={leftOps.onDelete}
-          onPreview={(entry) => leftState.adapter && void openPreview(leftState.adapter, entry)}
+          onPreview={(entry) => leftState.adapter && void openPreview("left", leftState.adapter, entry)}
           onSendSelected={() => enqueueFromPane("left")}
+          onSendOne={(entry) => enqueueEntries("left", [entry])}
           onDropFromOtherPane={() => enqueueFromPane("right")}
           onUploadLocalFiles={(files) => enqueueBrowserFiles("left", files)}
           onQuickSendFiles={(files, pid) => void onQuickSendBrowserFiles?.(files, pid)}
@@ -2320,6 +2502,15 @@ export function DualPaneFileTransfer({
         />
 
         <div className="dp2-split-rail" role="group" aria-label={t("dp.viewBoth")}>
+          <button
+            type="button"
+            className="dp2-split-btn"
+            title={t("dp.swapPanes")}
+            aria-label={t("dp.swapPanes")}
+            onClick={swapPanes}
+          >
+            <IconSwap size={13} />
+          </button>
           <button
             type="button"
             className={`dp2-split-btn ${paneView === "right" ? "active" : ""}`}
@@ -2367,7 +2558,6 @@ export function DualPaneFileTransfer({
           selectedId={rightId}
           otherId={leftId}
           onSelectId={setRightId}
-          onSwapPanes={swapPanes}
           adapter={rightState.adapter}
           cwd={rightState.cwd}
           sep={rightState.sep}
@@ -2387,8 +2577,9 @@ export function DualPaneFileTransfer({
           onCreateFolder={rightOps.onCreateFolder}
           onRename={rightOps.onRename}
           onDelete={rightOps.onDelete}
-          onPreview={(entry) => rightState.adapter && void openPreview(rightState.adapter, entry)}
+          onPreview={(entry) => rightState.adapter && void openPreview("right", rightState.adapter, entry)}
           onSendSelected={() => enqueueFromPane("right")}
+          onSendOne={(entry) => enqueueEntries("right", [entry])}
           onDropFromOtherPane={() => enqueueFromPane("left")}
           onUploadLocalFiles={(files) => enqueueBrowserFiles("right", files)}
           onQuickSendFiles={(files, pid) => void onQuickSendBrowserFiles?.(files, pid)}
@@ -2440,7 +2631,8 @@ export function DualPaneFileTransfer({
               />
             </label>
             <button type="button" className="dp2-q-btn" onClick={pauseAll} disabled={activeTaskCount === 0}>
-              {t("dp.queuePauseAll")}
+              <IconPause size={12} />
+              <span>{t("dp.queuePauseAll")}</span>
             </button>
             <button
               type="button"
@@ -2448,10 +2640,12 @@ export function DualPaneFileTransfer({
               onClick={resumeAll}
               disabled={!tasks.some((tk) => tk.status === "paused" || tk.status === "failed")}
             >
-              {t("dp.queueResumeAll")}
+              <IconPlay size={12} />
+              <span>{t("dp.queueResumeAll")}</span>
             </button>
             <button type="button" className="dp2-q-btn" onClick={cancelAll} disabled={activeTaskCount === 0}>
-              {t("dp.queueCancelAll")}
+              <IconClose size={12} />
+              <span>{t("dp.queueCancelAll")}</span>
             </button>
             <button
               type="button"
@@ -2459,7 +2653,8 @@ export function DualPaneFileTransfer({
               onClick={clearDone}
               disabled={records.length === 0 && !tasks.some((tk) => tk.status !== "queued" && tk.status !== "running" && tk.status !== "paused")}
             >
-              {t("dp.queueClearDone")}
+              <IconTrash size={12} />
+              <span>{t("dp.queueClearDone")}</span>
             </button>
           </div>
         </div>
@@ -2479,8 +2674,11 @@ export function DualPaneFileTransfer({
             <tbody>
               {!hasAnyQueueRow && (
                 <tr>
-                  <td colSpan={6} className="dp2-empty-cell muted small">
-                    {t("dp.queueEmpty")}
+                  <td colSpan={6} className="dp2-empty-cell">
+                    <div className="dp2-empty-box">
+                      <IconEmptyBox size={68} />
+                      <span>{t("dp.queueEmpty")}</span>
+                    </div>
                   </td>
                 </tr>
               )}
@@ -2568,7 +2766,12 @@ export function DualPaneFileTransfer({
                             : tk.error || t("dp.stFailed");
                 return (
                   <tr key={tk.id} className={`dp2-q-row ${tk.status}`}>
-                    <td className="ellipsis" title={tk.name}>{tk.name}</td>
+                    <td className="ellipsis" title={tk.name}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, maxWidth: "100%" }}>
+                        <FileTypeIcon kind={inferFileIconKind(tk.name, tk.isDir)} size={15} />
+                        <span className="ellipsis">{tk.name}</span>
+                      </span>
+                    </td>
                     <td>
                       {tk.status === "running" || tk.status === "paused" ? (
                         <div className="dp2-prog-cell">
@@ -2613,7 +2816,12 @@ export function DualPaneFileTransfer({
               {showDone &&
                 records.map((rec) => (
                   <tr key={`rec:${rec.id}`} className="dp2-q-row done">
-                    <td className="ellipsis" title={rec.title}>{rec.title}</td>
+                    <td className="ellipsis" title={rec.title}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, maxWidth: "100%" }}>
+                        <FileTypeIcon kind={inferFileIconKind(rec.title, false)} size={15} />
+                        <span className="ellipsis">{rec.title}</span>
+                      </span>
+                    </td>
                     <td>
                       <span className={`dp2-st-tag ${rec.outgoing ? "sent" : "received"}`}>
                         {rec.outgoing ? t("dp.stSent") : t("dp.stReceived")}
@@ -2697,6 +2905,37 @@ export function DualPaneFileTransfer({
                 )}
               </div>
               <div className="fx-head-actions">
+                {(() => {
+                  const other = preview.side === "left" ? rightState : leftState;
+                  const canSendPreview = !!other.adapter && !!other.cwd && !preview.entry.isDir;
+                  return (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={!canSendPreview}
+                      onClick={() => {
+                        enqueueEntries(preview.side, [preview.entry]);
+                        closePreview();
+                      }}
+                    >
+                      {preview.side === "left" ? <IconArrowRight size={12} /> : <IconArrowLeft size={12} />}
+                      <span>{t("dp.sendNow")}</span>
+                    </button>
+                  );
+                })()}
+                {!preview.loading && !preview.error && preview.kind === "text" && preview.text !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      if (IOS) void writeIosClipboard(preview.text || "");
+                      else void navigator.clipboard?.writeText(preview.text || "");
+                      onNotify(t("qr.copied"));
+                    }}
+                  >
+                    <IconCopy size={12} /> {t("sd.copy")}
+                  </button>
+                )}
                 {!preview.loading && !preview.error && preview.kind === "image" && preview.blobUrl && (
                   <button
                     type="button"

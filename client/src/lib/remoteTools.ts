@@ -9,7 +9,36 @@ import {
   type SessionEvent,
   type TermCtrl,
   type TermHost,
+  type TunnelMsg,
+  type TunnelRuleStatus,
 } from "./api";
+
+export interface TunnelSessionLike {
+  readonly hostName: string;
+  readonly hostPlatform: string | null;
+  readonly supportsTunnel: boolean;
+  readonly tunnelRules: TunnelRuleStatus[];
+  probeRemoteDevices(): number | null;
+  addForwardTunnel(opts: {
+    localPort: number;
+    remoteHost: string;
+    remotePort: number;
+    kind?: string;
+    label?: string;
+  }): number | null;
+  addReverseTunnel(opts: {
+    remotePort: number;
+    localHost: string;
+    localPort: number;
+    kind?: string;
+    label?: string;
+    busid?: string | null;
+  }): number | null;
+  removeTunnel(ruleId: number): boolean;
+  shareRemoteDevice(kind: "serial" | "usbip", id: string, baud?: number): number | null;
+  unshareRemoteDevice(kind: "serial" | "usbip", id: string): boolean;
+  addEventListener(cb: (ev: SessionEvent) => void): () => void;
+}
 import type { MediaView } from "./console";
 import { presetSettings } from "./presets";
 import type { RemoteSession } from "./session";
@@ -148,24 +177,37 @@ export function targetFromSession(s: RemoteSession): RemoteTarget {
   };
 }
 
-export class RemoteToolLink {
+export class RemoteToolLink implements TunnelSessionLike {
   private sid: number | null = null;
   private ownedView: MediaView | null = null;
   private ownedSession = false;
   private unsubLive: (() => void) | null = null;
   private closed = false;
   private nextReq = 1;
+  private nextTunnelReqId = 1;
+  private nextTunnelRuleId = 1;
   private pendingFs = new Map<
     number,
     { resolve: (r: FsResp) => void; reject: (e: Error) => void; timer: number }
   >();
   private termListeners = new Set<(ev: TermHost) => void>();
   private closeListeners = new Set<(reason: string) => void>();
+  private eventListeners = new Set<(ev: SessionEvent) => void>();
+
+  hostName = "";
+  hostPlatform: string | null = null;
+  supportsTunnel = false;
+  tunnelRules: TunnelRuleStatus[] = [];
 
   async connect(target: RemoteTarget): Promise<void> {
     if (this.closed) throw new Error("link closed");
+    this.hostName = target.name || target.code;
     if (target.liveSession && target.liveSession.state === "live" && target.liveSession.sid !== null) {
       this.sid = target.liveSession.sid;
+      this.hostName = target.liveSession.hostName || this.hostName;
+      this.hostPlatform = target.liveSession.hostPlatform ?? null;
+      this.supportsTunnel = target.liveSession.supportsTunnel;
+      this.tunnelRules = [...target.liveSession.tunnelRules];
       this.ownedSession = false;
       this.unsubLive = target.liveSession.addEventListener((ev) => this.handleEvent(ev));
       return;
@@ -208,7 +250,15 @@ export class RemoteToolLink {
   }
 
   private handleEvent(ev: SessionEvent) {
-    if (ev.type === "fs") {
+    if (ev.type === "hello") {
+      this.hostName = ev.hostname || this.hostName;
+      this.hostPlatform = ev.platform;
+      this.supportsTunnel = ev.supportsTunnel === true;
+    } else if (ev.type === "tunnelRule") {
+      const next = this.tunnelRules.filter((r) => r.ruleId !== ev.rule.ruleId);
+      if (ev.rule.state !== "closed") next.push(ev.rule);
+      this.tunnelRules = next.sort((a, b) => a.ruleId - b.ruleId);
+    } else if (ev.type === "fs") {
       const p = this.pendingFs.get(ev.reqId);
       if (p) {
         clearTimeout(p.timer);
@@ -221,6 +271,88 @@ export class RemoteToolLink {
       this.failAllPending(ev.reason.kind);
       for (const cb of this.closeListeners) cb(ev.reason.kind);
     }
+    for (const cb of this.eventListeners) cb(ev);
+  }
+
+  addEventListener(cb: (ev: SessionEvent) => void): () => void {
+    this.eventListeners.add(cb);
+    return () => void this.eventListeners.delete(cb);
+  }
+
+  private sendTunnel(msg: TunnelMsg): boolean {
+    if (this.closed || this.sid === null) return false;
+    void api.command({ cmd: "tunnel", sid: this.sid, msg }).catch(() => {});
+    return true;
+  }
+
+  probeRemoteDevices(): number | null {
+    const reqId = this.nextTunnelReqId++;
+    return this.sendTunnel({ op: "probeDevices", reqId }) ? reqId : null;
+  }
+
+  addForwardTunnel(opts: {
+    localPort: number;
+    remoteHost: string;
+    remotePort: number;
+    kind?: string;
+    label?: string;
+  }): number | null {
+    if (this.closed || this.sid === null) return null;
+    const ruleId = this.nextTunnelRuleId++;
+    void api
+      .command({
+        cmd: "tunnelForwardAdd",
+        sid: this.sid,
+        ruleId,
+        localPort: opts.localPort,
+        remoteHost: opts.remoteHost,
+        remotePort: opts.remotePort,
+        kind: opts.kind ?? "tcp",
+        label: opts.label ?? "",
+      })
+      .catch(() => {});
+    return ruleId;
+  }
+
+  addReverseTunnel(opts: {
+    remotePort: number;
+    localHost: string;
+    localPort: number;
+    kind?: string;
+    label?: string;
+    busid?: string | null;
+  }): number | null {
+    if (this.closed || this.sid === null) return null;
+    const ruleId = this.nextTunnelRuleId++;
+    void api
+      .command({
+        cmd: "tunnelReverseAdd",
+        sid: this.sid,
+        ruleId,
+        remotePort: opts.remotePort,
+        localHost: opts.localHost,
+        localPort: opts.localPort,
+        kind: opts.kind ?? "tcp",
+        label: opts.label ?? "",
+        busid: opts.busid ?? null,
+      })
+      .catch(() => {});
+    return ruleId;
+  }
+
+  removeTunnel(ruleId: number): boolean {
+    if (this.closed || this.sid === null) return false;
+    void api.command({ cmd: "tunnelRemove", sid: this.sid, ruleId }).catch(() => {});
+    return true;
+  }
+
+  shareRemoteDevice(kind: "serial" | "usbip", id: string, baud?: number): number | null {
+    const reqId = this.nextTunnelReqId++;
+    return this.sendTunnel({ op: "shareDevice", reqId, kind, id, baud: baud ?? null }) ? reqId : null;
+  }
+
+  unshareRemoteDevice(kind: "serial" | "usbip", id: string): boolean {
+    return this.sendTunnel({ op: "unshareDevice", kind, id });
   }
 
   private failAllPending(msg: string) {
@@ -346,5 +478,6 @@ export class RemoteToolLink {
     this.ownedView = null;
     this.termListeners.clear();
     this.closeListeners.clear();
+    this.eventListeners.clear();
   }
 }
