@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.6"
+        default: "0.12.7"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.6' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.7' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,23 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.7 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### UU 远程同款侧栏树与单设备首页重构、联发科低延迟 HEVC 调优、平板快捷栏补齐（Windows / macOS / Linux / Android / iOS）
+
+          - **桌面端左侧边栏按 UU 远程排布深度重构**：
+            - 顶部新增实时**「本机被控中 · 当前有 N 台设备正在控制此电脑」**状态横幅卡（空闲时收敛为紧凑「本机可被连接」状态条），点击直达协助页。
+            - 新增可折叠树形分组：**「我的设备 ⌄」**（内嵌最近/收藏在线设备树一键直达 + 「全部设备」）与**「远程协助 ⌄」**（「开始协助」+ **「★ 收藏设备」**），下接「文件快传」与底部固定「设置」及账号信息，兼容精简图标栏与隐藏侧栏。
+          - **新增 UU 风格单设备工作台（Hero 首页）与收藏联动**：
+            - 点击侧栏任意设备进入 16:9 实时预览/硬件插画首页，提供「进入桌面 / 仅查看 / 文件快传 / 共享二维码 / 收藏」快捷操作与系统、最近连接时间、控制码信息；收藏状态与设备网格置顶共享 `yunshu.devices.pinned.v1` 并通过事件实时同步。
+          - **Android 低延迟硬解与联发科天玑 SoC 专项优化（对标实测 UU 远程 `4.49.0`）**：
+            - 联发科 SoC（如天玑 9400 / `mt6991`）默认优先选用 **H.265 / HEVC** 硬解（`c2.mtk.hevc.decoder.lowlatency`），规避 AV1 低延迟下偶发花屏与延迟波动（手动选择 AV1 依然生效）。
+            - H.264/H.265 开启 `vendor.mtk.ext.vdec.waitkeyframeforplay=0` 与 `KEY_ALLOW_FRAME_DROP=1`（AV1 保持排除防花屏）；低延迟硬解内部队列从固定 4 帧收紧至 **60Hz=2 帧 / 120Hz+=3 帧**，显著降低端到端缓冲延迟。
+          - **Android 远控快捷悬浮胶囊补齐 UU 常用操作**：
+            - 在现有 `MenuHandle` 展开胶囊内直接接入**「显示桌面 (`Win+D` / `Cmd+F3`)」「展示所有窗口 (`Win+Tab` / `Ctrl+Up`)」**及活跃**「USB / OTG」**直达图标，零额外悬浮遮挡。
           CHANGES
           fi
           if [ "$v" = 0.12.6 ]; then

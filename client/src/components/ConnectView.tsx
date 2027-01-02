@@ -1091,7 +1091,7 @@ function loadViewMode(): "grid" | "list" {
   }
 }
 
-function loadPinnedKeys(): string[] {
+export function loadPinnedKeys(): string[] {
   try {
     const raw = localStorage.getItem(PINNED_DEVICES_KEY);
     if (!raw) return [];
@@ -1100,6 +1100,18 @@ function loadPinnedKeys(): string[] {
   } catch {
     return [];
   }
+}
+
+export function togglePinnedKey(key: string): string[] {
+  const prev = loadPinnedKeys();
+  const next = prev.includes(key) ? prev.filter((k) => k !== key) : [key, ...prev];
+  try {
+    localStorage.setItem(PINNED_DEVICES_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event("yunshu:pinned-changed"));
+  } catch {
+    // ignore
+  }
+  return next;
 }
 
 function useWideInspector(): boolean {
@@ -1121,11 +1133,13 @@ export function MyDevices({
   onViewOnly,
   onShare,
   disabled,
+  onlyPinned = false,
 }: {
   onOpen: (d: SavedDevice) => void;
   onViewOnly: (d: SavedDevice) => void;
   onShare: (d: SavedDevice) => void;
   disabled: boolean;
+  onlyPinned?: boolean;
 }) {
   const t = useT();
   const devices = useRemoteDevices();
@@ -1192,16 +1206,14 @@ export function MyDevices({
   };
 
   const togglePin = (key: string) => {
-    setPinnedKeys((prev) => {
-      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [key, ...prev];
-      try {
-        localStorage.setItem(PINNED_DEVICES_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    setPinnedKeys(togglePinnedKey(key));
   };
+
+  useEffect(() => {
+    const syncPinned = () => setPinnedKeys(loadPinnedKeys());
+    window.addEventListener("yunshu:pinned-changed", syncPinned);
+    return () => window.removeEventListener("yunshu:pinned-changed", syncPinned);
+  }, []);
 
   const rawQuickParsed = parseQuickTarget(query);
   const quickParsed = rawQuickParsed.kind === "invalid" ? null : rawQuickParsed;
@@ -1416,7 +1428,7 @@ export function MyDevices({
   const pinnedEntries = unifiedEntries
     .filter((e) => pinnedSet.has(e.key))
     .sort((a, b) => pinnedKeys.indexOf(a.key) - pinnedKeys.indexOf(b.key));
-  const normalEntries = unifiedEntries.filter((e) => !pinnedSet.has(e.key));
+  const normalEntries = onlyPinned ? [] : unifiedEntries.filter((e) => !pinnedSet.has(e.key));
 
   const groupedNormal = new Map<string, UnifiedEntry[]>();
   for (const entry of normalEntries) {

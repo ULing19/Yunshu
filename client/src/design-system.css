@@ -848,3 +848,317 @@ label.st-row:hover {
   color: var(--text);
   user-select: text;
 }
+
+/* ───────── 8. UU Remote Sidebar Tree & Single-Device Hero Dashboard (v0.12.7) ───────── */
+.uu-host-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-card));
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
+}
+.uu-host-card:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.uu-host-card.controlled {
+  background: linear-gradient(135deg, #2563eb 0%, #0ea5a3 100%);
+  border-color: transparent;
+  color: #ffffff;
+}
+.uu-host-card.controlled .uu-host-card-sub {
+  color: rgba(255, 255, 255, 0.86);
+}
+.uu-host-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.uu-host-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.uu-host-card-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-3);
+}
+.uu-host-card.idle {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+.uu-host-card.idle .uu-host-card-title {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.uu-tree-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 1px;
+}
+.uu-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.uu-tree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: color 0.14s var(--ease-out), background 0.14s var(--ease-out);
+}
+.uu-tree-header:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.uu-tree-chev {
+  display: inline-flex;
+  transition: transform 0.16s var(--ease-out);
+}
+.uu-tree-chev.collapsed {
+  transform: rotate(-90deg);
+}
+.uu-tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.uu-tree-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s var(--ease-out), color 0.14s var(--ease-out);
+}
+.uu-tree-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.uu-tree-item.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.uu-tree-item-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-4);
+}
+.uu-tree-item-dot.online {
+  background: #10b981;
+}
+.uu-tree-item-dot.locked {
+  background: #f59e0b;
+}
+.uu-tree-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uu-tree-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 6px;
+}
+.uu-tree-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+/* Compact sidebar collapses tree cleanly */
+.uu-desktop-tree-hidden {
+  display: none;
+}
+.ws-shell.sidebar-compact .uu-host-card,
+.ws-shell.sidebar-compact .uu-tree-scroll {
+  display: none;
+}
+
+/* Single-Device Hero View (UU Remote style) */
+.uu-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 960px;
+}
+.uu-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.uu-hero-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.uu-hero-back:hover {
+  border-color: var(--line-2);
+  color: var(--text);
+}
+.uu-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+@media (max-width: 860px) {
+  .uu-hero-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.uu-hero-preview {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.uu-hero-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.uu-hero-status-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(11, 14, 20, 0.72);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+}
+.uu-hero-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+}
+.uu-hero-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.uu-hero-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  word-break: break-word;
+}
+.uu-hero-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.uu-hero-actions .uu-hero-primary {
+  grid-column: span 2;
+  height: 40px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.uu-hero-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.uu-hero-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.uu-hero-k {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.uu-hero-v {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uu-hero-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}

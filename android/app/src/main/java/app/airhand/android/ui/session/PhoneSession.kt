@@ -63,10 +63,12 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
@@ -764,6 +766,8 @@ private fun PhoneSessionControls(
 
         if (!inPip && !covered && editor == null) {
             val audioOn by session.audioOn.collectAsState()
+            val showDesktopQuick = panelAllowed && (os == OsKind.WINDOWS || os == OsKind.MAC)
+            val hasUsbQuick = tunnelRules.isNotEmpty() && os != OsKind.IOS
             MenuHandle(
                 bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
                 autoHide = settings.floatingHandleAutoHide,
@@ -771,6 +775,8 @@ private fun PhoneSessionControls(
                 menuOpen = menu,
                 audioOn = audioOn,
                 showTransferQuick = settings.transferFloatMenu,
+                showDesktopQuick = showDesktopQuick,
+                showUsbQuick = hasUsbQuick,
                 onKeyboard = {
                     if (virtualKeyboard) hideKeyboard() else showKeyboard(KeyboardMode.VIRTUAL)
                 },
@@ -778,6 +784,16 @@ private fun PhoneSessionControls(
                 onMouse = ::toggleMouse,
                 allowInput = panelAllowed,
                 onToggleAudio = { session.setAudio(!audioOn) },
+                onShowDesktop = {
+                    kb.chord(if (os == OsKind.MAC) listOf("MetaLeft", "F3") else listOf("MetaLeft", "KeyD"))
+                },
+                onShowWindows = {
+                    kb.chord(if (os == OsKind.MAC) listOf("ControlLeft", "ArrowUp") else listOf("MetaLeft", "Tab"))
+                },
+                onOpenUsb = {
+                    hideKeyboard()
+                    showTunnel = true
+                },
                 onTransfer = {
                     hideKeyboard()
                     page = Page.DROP
@@ -1311,7 +1327,12 @@ private fun MenuHandle(
     mouseEnabled: Boolean,
     onMouse: () -> Unit,
     allowInput: Boolean,
+    showDesktopQuick: Boolean = false,
+    showUsbQuick: Boolean = false,
     onToggleAudio: () -> Unit,
+    onShowDesktop: () -> Unit = {},
+    onShowWindows: () -> Unit = {},
+    onOpenUsb: () -> Unit = {},
     onTransfer: () -> Unit,
     onOpenMenu: () -> Unit,
 ) {
@@ -1346,7 +1367,11 @@ private fun MenuHandle(
     val isLeft = side < 0.5f
     val isDocked = docked && drag == null && !quickBarOpen
     val ballSize = 46.dp
-    val quickCount = 2 + (if (showTransferQuick) 1 else 0) + (if (allowInput) 2 else 0)
+    val quickCount = 2 +
+        (if (showTransferQuick) 1 else 0) +
+        (if (allowInput) 2 else 0) +
+        (if (showDesktopQuick) 2 else 0) +
+        (if (showUsbQuick) 1 else 0)
     val expandedWidth = 46.dp + (quickCount * 38).dp + 12.dp
 
     val handleWidth by animateDpAsState(
@@ -1553,6 +1578,25 @@ private fun MenuHandle(
                     ) {
                         wakeTick++
                         onToggleAudio()
+                    }
+                    if (showDesktopQuick) {
+                        QuickPillIcon(Icons.Outlined.DesktopWindows, stringResource(R.string.combo_win_d)) {
+                            quickBarOpen = false
+                            wakeTick++
+                            onShowDesktop()
+                        }
+                        QuickPillIcon(Icons.Outlined.GridView, stringResource(R.string.combo_win_tab)) {
+                            quickBarOpen = false
+                            wakeTick++
+                            onShowWindows()
+                        }
+                    }
+                    if (showUsbQuick) {
+                        QuickPillIcon(Icons.Outlined.Usb, stringResource(R.string.tunnel_short_title), active = true) {
+                            quickBarOpen = false
+                            wakeTick++
+                            onOpenUsb()
+                        }
                     }
                     if (showTransferQuick) {
                         QuickPillIcon(Icons.Outlined.Description, stringResource(R.string.cat_drop)) {

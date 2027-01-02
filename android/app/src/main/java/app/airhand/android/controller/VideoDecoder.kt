@@ -473,7 +473,7 @@ class VideoDecoder(
         val maxInCodec = when {
             sync.enabled -> DecoderQueueBudget.MAX_DECODING
             catchUp -> DecoderQueueBudget.MAX_CATCHUP_DECODING
-            else -> DecoderQueueBudget.MAX_LOW_LATENCY_DECODING
+            else -> DecoderQueueBudget.maxLowLatencyDecoding(targetFps)
         }
         while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < maxInCodec) {
             val first = pending.first()
@@ -580,6 +580,7 @@ class VideoDecoder(
         }
         fun lowLatency(hdr: Media.ColorHdr? = null) = basic(hdr).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             // 提示硬件解码器拉满工作频率（高通 Venus / 联发科等芯片显著降低 90/120fps 单帧解码耗时）
             setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
@@ -588,8 +589,11 @@ class VideoDecoder(
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
             setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
             setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
-            // 不设置 vendor.mtk.ext.vdec.waitkeyframeforplay=0：联发科 c2.mtk.av1.decoder.lowlatency 关闭等待关键帧后
-            // 一旦首帧或切换后遇到无有效参考的帧会持续解出粉红/灰色马赛克花屏且在无限 GOP 下无法自愈
+            // H.264/H.265 启用联发科低延迟首帧直出（对标 UU 远程实测延迟）；
+            // AV1 继续保持排除，避免 c2.mtk.av1.decoder.lowlatency 在无限 GOP 下持续输出花屏马赛克
+            if (p.codec != Codec.AV1) {
+                setInteger("vendor.mtk.ext.vdec.waitkeyframeforplay", 0)
+            }
             setInteger("vendor.sec-dec-output.buffers.usage.notsync", 1)
             setInteger("vendor.low-latency.enable", 1)
         }
@@ -1181,6 +1185,9 @@ internal object DecoderQueueBudget {
     const val MAX_LOW_LATENCY_DECODING = 4
     const val MAX_CATCHUP_DECODING = 8
     private const val MAX_SYNC_PENDING = 120
+
+    // 低延迟模式收紧硬解内部排队槽位：60Hz 仅留 2 帧、120Hz+ 留 3 帧，压低端到端缓冲延迟
+    fun maxLowLatencyDecoding(targetFps: Int): Int = if (targetFps >= 120) 3 else 2
 
     // 追帧时也要定期提交画面，避免高刷设备积压几帧就连续 100ms 不更新。
     fun skipForCatchUp(pending: Int, ageNs: Long, sinceOutputNs: Long, targetFps: Int): Boolean {

@@ -1895,7 +1895,7 @@ class RemoteSession(
     /** 双方都支持的编码格式（对方能编码、本机能硬件解码），压缩率从高到低；还没连上时为空 */
     fun usableCodecs(): List<Codec> = usableCodecs(hello.value?.codecs ?: emptyList())
 
-    private fun usableCodecs(host: List<Codec>): List<Codec> = Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable }
+    private fun usableCodecs(host: List<Codec>): List<Codec> = preferredCodecOrder().filter { it in host && it in VideoDecoder.decodable }
 
     /** 要用的格式：用户在设置里选的（双方都支持时），否则双方都支持的压缩率最高的 */
     private fun pickCodec(host: List<Codec>): Codec {
@@ -2210,13 +2210,24 @@ class RemoteSession(
             return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
         }
 
+        private fun isMediaTekSoc(): Boolean {
+            val hw = "${Build.HARDWARE.orEmpty()} ${Build.BOARD.orEmpty()} ${Build.MANUFACTURER.orEmpty()}".lowercase()
+            val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { Build.SOC_MANUFACTURER.orEmpty().lowercase() }.getOrDefault("")
+            } else ""
+            return soc.contains("mediatek") || hw.contains("mt6") || hw.contains("mt8") || hw.contains("mediatek")
+        }
+
+        internal fun preferredCodecOrder(): List<Codec> =
+            if (isMediaTekSoc()) listOf(Codec.H265, Codec.AV1, Codec.H264) else Codec.PRIORITY
+
         /**
-         * 连接握手初始编码格式：优先用户手动指定的格式（若本机可解），否则按 [Codec.PRIORITY] 选本机支持的最高效格式。
-         * 注意必须按 [Codec.PRIORITY] 顺序查找，避免先按 `Codec.entries` 选成 H.264 后在 Hello 阶段中途切 AV1 导致首帧切换抖动。
+         * 连接握手初始编码格式：优先用户手动指定的格式（若本机可解），否则按 [preferredCodecOrder] 选本机支持的最高效格式
+         * （联发科天玑 SoC 自动优先 HEVC 以对标 UU 远程低延迟硬解表现，手动选择 AV1 依然生效）。
          */
         internal fun initialCodec(preferredWire: String, decodable: List<Codec>): Codec {
             val preferred = Codec.fromWire(preferredWire)?.takeIf { it in decodable }
-            return preferred ?: Codec.PRIORITY.firstOrNull { it in decodable } ?: Codec.H264
+            return preferred ?: preferredCodecOrder().firstOrNull { it in decodable } ?: Codec.H264
         }
     }
 }
