@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +85,7 @@ import app.airhand.android.core.Preset
 import app.airhand.android.core.VirtualDisplaySpec
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.TunnelToolsDialog
 import app.airhand.android.ui.phone.QualityDeck
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.LocalAirhandDark
@@ -119,11 +121,15 @@ fun MonitorSession(
     val extendDetail by session.extendDetail.collectAsState()
     val extendSpec by session.extendSpec.collectAsState()
     val hostName by session.hostName.collectAsState()
+    val tunnelRules by session.tunnelRules.collectAsState()
+    val supportsTunnel by session.supportsTunnel.collectAsState()
     val settings by app.settings.flow.collectAsState()
     val os = session.os
+    val tunnelSupported = os != OsKind.IOS && (os == OsKind.WINDOWS || os == OsKind.MAC || os == OsKind.LINUX || supportsTunnel)
 
     var osdVisible by remember { mutableStateOf(true) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var showTunnel by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     val scaleMode = settings.monitorScale
     var showStats by remember { mutableStateOf(settings.showStats) }
@@ -149,8 +155,8 @@ fun MonitorSession(
     }
 
     // 画面正常显示后，OSD 悬浮条 4 秒自动隐藏
-    LaunchedEffect(osdVisible, settingsOpen, rendered, confirmExit, landscape) {
-        if (osdVisible && !settingsOpen && !confirmExit && rendered) {
+    LaunchedEffect(osdVisible, settingsOpen, showTunnel, rendered, confirmExit, landscape) {
+        if (osdVisible && !settingsOpen && !showTunnel && !confirmExit && rendered) {
             delay(4000)
             osdVisible = false
         }
@@ -158,6 +164,7 @@ fun MonitorSession(
 
     BackHandler {
         when {
+            showTunnel -> showTunnel = false
             settingsOpen -> settingsOpen = false
             else -> confirmExit = true
         }
@@ -214,8 +221,8 @@ fun MonitorSession(
                 .padding(top = 12.dp, start = 16.dp, end = 16.dp),
         ) {
             val isDark = LocalAirhandDark.current
-            BoxWithConstraints(Modifier.widthIn(max = 476.dp)) {
-                val showBadge = maxWidth >= 360.dp
+            BoxWithConstraints(Modifier.widthIn(max = 532.dp)) {
+                val showBadge = maxWidth >= 380.dp
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -261,6 +268,15 @@ fun MonitorSession(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
+                    if (tunnelSupported) {
+                        IconButton(onClick = { showTunnel = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                Icons.Outlined.Usb,
+                                stringResource(R.string.tunnel_short_title),
+                                tint = if (tunnelRules.isNotEmpty()) Brand.accent else Brand.hudIconTint(isDark),
+                            )
+                        }
+                    }
                     IconButton(onClick = { settingsOpen = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Tune, stringResource(R.string.monitor_settings), tint = Brand.hudIconTint(isDark))
                     }
@@ -394,6 +410,12 @@ fun MonitorSession(
             extendDisplay = extendDisplay,
             scaleMode = scaleMode,
             showStats = showStats,
+            tunnelSupported = tunnelSupported,
+            tunnelRuleCount = tunnelRules.size,
+            onOpenTunnel = {
+                settingsOpen = false
+                showTunnel = true
+            },
             onScaleMode = { mode -> app.updateSettings { it.copy(monitorScale = mode) } },
             onShowStats = { showStats = it },
             onDisconnect = {
@@ -401,6 +423,13 @@ fun MonitorSession(
                 confirmExit = true
             },
             onDismiss = { settingsOpen = false },
+        )
+    }
+
+    if (showTunnel && phase == RemoteSession.Phase.Live) {
+        TunnelToolsDialog(
+            session = session,
+            onDismiss = { showTunnel = false },
         )
     }
 
@@ -426,6 +455,9 @@ private fun MonitorSettingsSheet(
     extendDisplay: String?,
     scaleMode: ScaleMode,
     showStats: Boolean,
+    tunnelSupported: Boolean,
+    tunnelRuleCount: Int,
+    onOpenTunnel: () -> Unit,
     onScaleMode: (ScaleMode) -> Unit,
     onShowStats: (Boolean) -> Unit,
     onDisconnect: () -> Unit,
@@ -610,6 +642,28 @@ private fun MonitorSettingsSheet(
                     .clickable { session.setAudio(!audioOn) }
                     .padding(horizontal = 8.dp),
             )
+            if (tunnelSupported) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.tunnel_title)) },
+                    supportingContent = if (tunnelRuleCount > 0) {
+                        { Text("$tunnelRuleCount", color = MaterialTheme.colorScheme.primary) }
+                    } else {
+                        null
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Outlined.Usb,
+                            null,
+                            tint = if (tunnelRuleCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenTunnel)
+                        .padding(horizontal = 8.dp),
+                )
+            }
 
             HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 16.dp))
             Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {

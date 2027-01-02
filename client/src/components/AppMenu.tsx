@@ -713,19 +713,15 @@ export function GeneralSettingsTab({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="st-col-split">
-      <div className="st-col">
-        {appSection}
-        {lifecycleSection}
-        <section className="st-section">
-          <div className="st-section-title">{t("settings.section.about")}</div>
-          <div className="st-card">{communityRow}</div>
-        </section>
-      </div>
-      <div className="st-col">
-        {startupSection}
-        {advancedSection}
-      </div>
+    <div className="st-stack">
+      {appSection}
+      {startupSection}
+      {lifecycleSection}
+      {advancedSection}
+      <section className="st-section">
+        <div className="st-section-title">{t("settings.section.about")}</div>
+        <div className="st-card">{communityRow}</div>
+      </section>
     </div>
   );
 }
@@ -771,182 +767,176 @@ export function HostSettingsTab() {
         </div>
       )}
 
-      <div className="st-col-split">
-        <div className="st-col">
-          <section className="st-section">
-            <div className="st-section-title">{t("settings.section.hostIdentity")}</div>
-            <div className="st-card">
-              <div className="st-row">
-                <div className="st-row-main">
-                  <span className="st-row-title">{t("tray.hostCode")}</span>
-                  <span className="st-row-hint">
-                    {tray.hostServer.state === "connected"
-                      ? t("hostCard.online")
-                      : tray.hostServer.state === "connecting"
-                        ? t("hostCard.connecting")
-                        : t("hostCard.offline")}
-                  </span>
-                </div>
-                {tray.hostCode !== null ? (
-                  <div className="am-code-wrap">
-                    <code className="am-code am-code-lg">{formatCode6(tray.hostCode)}</code>
-                    <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => void onShowQr()}>
-                      <IconQr size={13} />
-                      <span>{t("qr.shareHostBtn")}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <span className="muted small">—</span>
-                )}
-              </div>
-
-              {qrErr && (
-                <div className="st-inline-err small" role="alert">
-                  {qrErr}
-                </div>
-              )}
-
-              {tray.showsHost && (
-                <div className="st-row">
-                  <div className="st-row-main">
-                    <span className="st-row-title">{t("tray.pairingCode")}</span>
-                    {tray.paired > 0 && <span className="st-row-hint">{t("tray.pairedReady", { count: tray.paired })}</span>}
-                  </div>
-                  {tray.pairingLocked ? (
-                    <div className="am-code-wrap">
-                      <span className="badge err">{t("tray.pairingLocked")}</span>
-                      <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray("new_pairing")}>
-                        {t("tray.newPairing")}
-                      </button>
-                    </div>
-                  ) : tray.pairing ? (
-                    <div className="am-code-wrap">
-                      <PairingCode code={tray.pairing} />
-                      <CopyButton text={tray.pairing} />
-                    </div>
-                  ) : (
-                    <span className="muted small">—</span>
-                  )}
-                </div>
-              )}
-
-              {tray.pendingApprovals?.map((request) => (
-                <div className="st-row" key={`pairing-${request.id}`}>
-                  <div className="st-row-main">
-                    <span className="st-row-title">{t("tray.pendingApprovals")}</span>
-                    <span className="st-row-hint">{t("tray.pendingApprovalText", { name: request.name || t("tray.controllers") })}</span>
-                  </div>
-                  <div className="st-btn-strip">
-                    <button type="button" className="btn btn-sm" onClick={() => runTray(`reject_pairing:${request.id}`)}>{t("tray.reject")}</button>
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray(`approve_pairing:${request.id}`)}>{t("tray.allow")}</button>
-                  </div>
-                </div>
-              ))}
-
-              {tray.controllerCount > 0 && (
-                <div className="st-row">
-                  <div className="st-row-main">
-                    <span className="st-row-title">{t("tray.controllers")}</span>
-                    <span className="st-row-hint">
-                      {t("tray.controllersCount", { count: tray.controllerCount })}
-                      {tray.controllerNames?.length ? ` · ${tray.controllerNames.join(", ")}` : ""}
-                    </span>
-                  </div>
-                  <ConfirmActionButton
-                    label={t("tray.kickAll", { count: tray.controllerCount })}
-                    danger
-                    onConfirm={() => runTray("kick_all")}
-                  />
-                </div>
-              )}
+      <section className="st-section">
+        <div className="st-section-title">{t("settings.section.hostIdentity")}</div>
+        <div className="st-card">
+          <div className="st-row">
+            <div className="st-row-main">
+              <span className="st-row-title">{t("tray.hostCode")}</span>
+              <span className="st-row-hint">
+                {tray.hostServer.state === "connected"
+                  ? t("hostCard.online")
+                  : tray.hostServer.state === "connecting"
+                    ? t("hostCard.connecting")
+                    : t("hostCard.offline")}
+              </span>
             </div>
-          </section>
+            {tray.hostCode !== null ? (
+              <div className="am-code-wrap">
+                <code className="am-code am-code-lg">{formatCode6(tray.hostCode)}</code>
+                <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => void onShowQr()}>
+                  <IconQr size={13} />
+                  <span>{t("qr.shareHostBtn")}</span>
+                </button>
+              </div>
+            ) : (
+              <span className="muted small">—</span>
+            )}
+          </div>
+
+          {qrErr && (
+            <div className="st-inline-err small" role="alert">
+              {qrErr}
+            </div>
+          )}
 
           {tray.showsHost && (
-            <section className="st-section">
-              <div className="st-section-title">{t("settings.section.hostDanger")}</div>
-              <div className="st-card">
-                <div className="st-row st-btn-strip">
-                  <ConfirmActionButton label={t("tray.newPairing")} onConfirm={() => runTray("new_pairing")} />
-                  {tray.paired > 0 && (
-                    <ConfirmActionButton
-                      label={t("tray.forgetPaired", { count: tray.paired })}
-                      danger
-                      onConfirm={() => runTray("forget_paired")}
-                    />
-                  )}
-                  {tray.hostCode !== null && (
-                    <ConfirmActionButton label={t("tray.newCode")} danger onConfirm={() => runTray("new_code")} />
-                  )}
-                </div>
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("tray.pairingCode")}</span>
+                {tray.paired > 0 && <span className="st-row-hint">{t("tray.pairedReady", { count: tray.paired })}</span>}
               </div>
-            </section>
-          )}
-        </div>
-
-        <div className="st-col">
-          <section className="st-section">
-            <div className="st-section-title">{t("settings.section.hostBehavior")}</div>
-            <div className="st-card">
-              {tray.lockOnEnd !== null && (
-                <div className="st-row">
-                  <label className="st-row-main" htmlFor={lockId}>
-                    <span className="st-row-title">{t("tray.lockOnEnd")}</span>
-                  </label>
-                  <input
-                    id={lockId}
-                    type="checkbox"
-                    className="switch"
-                    checked={tray.lockOnEnd}
-                    onChange={() => void toggleHostPreference("lock_on_end")}
-                  />
-                </div>
-              )}
-              {tray.preventSleep !== null && (
-                <div className="st-row">
-                  <label className="st-row-main" htmlFor={sleepId}>
-                    <span className="st-row-title">{t("tray.preventSleep")}</span>
-                  </label>
-                  <input
-                    id={sleepId}
-                    type="checkbox"
-                    className="switch"
-                    checked={tray.preventSleep}
-                    onChange={() => void toggleHostPreference("prevent_sleep")}
-                  />
-                </div>
-              )}
-              {tray.pauseAwdl !== null && (
-                <div className="st-row">
-                  <label className="st-row-main" htmlFor={awdlId}>
-                    <span className="st-row-title">{t("tray.pauseAwdl")}</span>
-                  </label>
-                  <input
-                    id={awdlId}
-                    type="checkbox"
-                    className="switch"
-                    checked={tray.pauseAwdl}
-                    onChange={() => void toggleHostPreference("pause_awdl")}
-                  />
-                </div>
-              )}
-              {OS === "win" && (
-                <div className="st-row">
-                  <div className="st-row-main">
-                    <span className="st-row-title">{t("settings.windowsSignIn")}</span>
-                    <span className="st-row-hint">{t("settings.windowsSignInHint")}</span>
-                  </div>
-                  <button type="button" className="btn btn-sm" onClick={() => runTray("windows_sign_in")}>
-                    <IconExternal size={13} />
-                    <span>{t("settings.open")}</span>
+              {tray.pairingLocked ? (
+                <div className="am-code-wrap">
+                  <span className="badge err">{t("tray.pairingLocked")}</span>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray("new_pairing")}>
+                    {t("tray.newPairing")}
                   </button>
                 </div>
+              ) : tray.pairing ? (
+                <div className="am-code-wrap">
+                  <PairingCode code={tray.pairing} />
+                  <CopyButton text={tray.pairing} />
+                </div>
+              ) : (
+                <span className="muted small">—</span>
               )}
             </div>
-          </section>
+          )}
+
+          {tray.pendingApprovals?.map((request) => (
+            <div className="st-row" key={`pairing-${request.id}`}>
+              <div className="st-row-main">
+                <span className="st-row-title">{t("tray.pendingApprovals")}</span>
+                <span className="st-row-hint">{t("tray.pendingApprovalText", { name: request.name || t("tray.controllers") })}</span>
+              </div>
+              <div className="st-btn-strip">
+                <button type="button" className="btn btn-sm" onClick={() => runTray(`reject_pairing:${request.id}`)}>{t("tray.reject")}</button>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => runTray(`approve_pairing:${request.id}`)}>{t("tray.allow")}</button>
+              </div>
+            </div>
+          ))}
+
+          {tray.controllerCount > 0 && (
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("tray.controllers")}</span>
+                <span className="st-row-hint">
+                  {t("tray.controllersCount", { count: tray.controllerCount })}
+                  {tray.controllerNames?.length ? ` · ${tray.controllerNames.join(", ")}` : ""}
+                </span>
+              </div>
+              <ConfirmActionButton
+                label={t("tray.kickAll", { count: tray.controllerCount })}
+                danger
+                onConfirm={() => runTray("kick_all")}
+              />
+            </div>
+          )}
         </div>
-      </div>
+      </section>
+
+      <section className="st-section">
+        <div className="st-section-title">{t("settings.section.hostBehavior")}</div>
+        <div className="st-card">
+          {tray.lockOnEnd !== null && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={lockId}>
+                <span className="st-row-title">{t("tray.lockOnEnd")}</span>
+              </label>
+              <input
+                id={lockId}
+                type="checkbox"
+                className="switch"
+                checked={tray.lockOnEnd}
+                onChange={() => void toggleHostPreference("lock_on_end")}
+              />
+            </div>
+          )}
+          {tray.preventSleep !== null && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={sleepId}>
+                <span className="st-row-title">{t("tray.preventSleep")}</span>
+              </label>
+              <input
+                id={sleepId}
+                type="checkbox"
+                className="switch"
+                checked={tray.preventSleep}
+                onChange={() => void toggleHostPreference("prevent_sleep")}
+              />
+            </div>
+          )}
+          {tray.pauseAwdl !== null && (
+            <div className="st-row">
+              <label className="st-row-main" htmlFor={awdlId}>
+                <span className="st-row-title">{t("tray.pauseAwdl")}</span>
+              </label>
+              <input
+                id={awdlId}
+                type="checkbox"
+                className="switch"
+                checked={tray.pauseAwdl}
+                onChange={() => void toggleHostPreference("pause_awdl")}
+              />
+            </div>
+          )}
+          {OS === "win" && (
+            <div className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t("settings.windowsSignIn")}</span>
+                <span className="st-row-hint">{t("settings.windowsSignInHint")}</span>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => runTray("windows_sign_in")}>
+                <IconExternal size={13} />
+                <span>{t("settings.open")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {tray.showsHost && (
+        <section className="st-section">
+          <div className="st-section-title">{t("settings.section.hostDanger")}</div>
+          <div className="st-card">
+            <div className="st-row st-btn-strip">
+              <ConfirmActionButton label={t("tray.newPairing")} onConfirm={() => runTray("new_pairing")} />
+              {tray.paired > 0 && (
+                <ConfirmActionButton
+                  label={t("tray.forgetPaired", { count: tray.paired })}
+                  danger
+                  onConfirm={() => runTray("forget_paired")}
+                />
+              )}
+              {tray.hostCode !== null && (
+                <ConfirmActionButton label={t("tray.newCode")} danger onConfirm={() => runTray("new_code")} />
+              )}
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -37,6 +37,7 @@ import { useSshStore } from "../lib/sshClient";
 import {
   IconBolt,
   IconClipboard,
+  IconClose,
   IconCloud,
   IconDrop,
   IconFolder,
@@ -49,6 +50,53 @@ import {
   IconShield,
 } from "./Icons";
 import { Logo } from "./Logo";
+
+type SidebarMode = "expanded" | "compact" | "hidden";
+const SIDEBAR_STORAGE_KEY = "yunshu.sidebarMode";
+
+function loadSidebarMode(): SidebarMode {
+  if (IOS) return "expanded";
+  try {
+    const v = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (v === "compact" || v === "hidden" || v === "expanded") return v;
+  } catch {
+    // ignore storage errors
+  }
+  return "expanded";
+}
+
+function SidebarToggleIcon({ mode }: { mode: "compact" | "expand" | "hide" | "show" }) {
+  if (mode === "hide") {
+    return (
+      <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <path d="M9 3v18" />
+        <path d="m15 9-3 3 3 3" />
+      </svg>
+    );
+  }
+  if (mode === "show") {
+    return (
+      <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <path d="M9 3v18" />
+        <path d="m13 9 3 3-3 3" />
+      </svg>
+    );
+  }
+  if (mode === "compact") {
+    return (
+      <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="m15 18-6-6 6-6" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
 
 interface NavItem {
   id: NavPage;
@@ -78,6 +126,27 @@ export function DesktopWorkspace() {
 
   const hasDrop = !web && !!api.scandrop;
   const hasUpdateBadge = !!(update?.enabled && update.state === "available");
+  const [sidebarMode, setSidebarModeState] = useState<SidebarMode>(loadSidebarMode);
+  const setSidebarMode = (next: SidebarMode) => {
+    setSidebarModeState(next);
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const showSidebarRestore = !IOS && sidebarMode === "hidden";
+  const sidebarRestoreBtn = showSidebarRestore ? (
+    <button
+      type="button"
+      className="ws-sidebar-restore-btn"
+      title={t("nav.sidebarShow")}
+      aria-label={t("nav.sidebarShow")}
+      onClick={() => setSidebarMode("expanded")}
+    >
+      <SidebarToggleIcon mode="show" />
+    </button>
+  ) : null;
 
   const rawItems: NavItem[] = [
     {
@@ -126,18 +195,19 @@ export function DesktopWorkspace() {
   const versionKey = web ? "menu.versionWeb" : api.frame ? "menu.versionBoth" : "menu.version";
 
   return (
-    <div className="ws-shell">
+    <div className={`ws-shell ${!IOS ? `sidebar-${sidebarMode}` : ""}`}>
       <aside className="ws-sidebar" aria-label={t("nav.sectionMain")}>
         <div
           className="ws-brand"
           data-tauri-drag-region
           onMouseDown={(e) => {
             if (e.button !== 0 || !api.frame) return;
+            if ((e.target as HTMLElement).closest("button")) return;
             if (e.detail === 2) void api.frame.toggleMaximize();
             else void api.frame.startDragging?.();
           }}
         >
-          <Logo size={28} />
+          <Logo size={26} />
           <div className="ws-brand-meta" data-tauri-drag-region>
             <div className="ws-brand-name" data-tauri-drag-region>
               <span>云枢</span>
@@ -145,6 +215,30 @@ export function DesktopWorkspace() {
             </div>
             <div className="ws-brand-ver" data-tauri-drag-region>{t(versionKey, { version: app?.version ?? "—" })}</div>
           </div>
+          {!IOS && (
+            <div className="ws-sidebar-tools">
+              <button
+                type="button"
+                className="ws-sb-tool-btn"
+                title={sidebarMode === "compact" ? t("nav.sidebarExpand") : t("nav.sidebarCompact")}
+                aria-label={sidebarMode === "compact" ? t("nav.sidebarExpand") : t("nav.sidebarCompact")}
+                onClick={() => setSidebarMode(sidebarMode === "compact" ? "expanded" : "compact")}
+              >
+                <SidebarToggleIcon mode={sidebarMode === "compact" ? "expand" : "compact"} />
+              </button>
+              {sidebarMode === "expanded" && (
+                <button
+                  type="button"
+                  className="ws-sb-tool-btn"
+                  title={t("nav.sidebarHide")}
+                  aria-label={t("nav.sidebarHide")}
+                  onClick={() => setSidebarMode("hidden")}
+                >
+                  <SidebarToggleIcon mode="hide" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <nav className="ws-nav-group" aria-label={t("nav.sectionMain")}>
@@ -216,11 +310,11 @@ export function DesktopWorkspace() {
 
       <div className="ws-stage">
         {IOS && <PhoneSessionList />}
-        {activePage === "remote" && <RemotePage />}
-        {activePage === "devices" && <DevicesPage />}
-        {activePage === "drop" && <DropPage />}
-        {activePage === "share" && <SharePage />}
-        {activePage === "settings" && <SettingsPage />}
+        {activePage === "remote" && <RemotePage leadingAction={sidebarRestoreBtn} />}
+        {activePage === "devices" && <DevicesPage leadingAction={sidebarRestoreBtn} />}
+        {activePage === "drop" && <DropPage leadingAction={sidebarRestoreBtn} />}
+        {activePage === "share" && <SharePage leadingAction={sidebarRestoreBtn} />}
+        {activePage === "settings" && <SettingsPage leadingAction={sidebarRestoreBtn} />}
       </div>
     </div>
   );
@@ -229,12 +323,14 @@ export function DesktopWorkspace() {
 function PageShell({
   title,
   titleNode,
+  leadingAction,
   actions,
   subnav,
   children,
 }: {
   title: string;
   titleNode?: ReactNode;
+  leadingAction?: ReactNode;
   actions?: ReactNode;
   subnav?: ReactNode;
   children: ReactNode;
@@ -243,8 +339,11 @@ function PageShell({
     <div className="ws-page">
       <div className="ws-page-inner">
         <header className="ws-page-head">
-          <div className="ws-page-head-text">
-            {titleNode ?? <h1>{title}</h1>}
+          <div className="ws-page-head-left">
+            {leadingAction}
+            <div className="ws-page-head-text">
+              {titleNode ?? <h1>{title}</h1>}
+            </div>
           </div>
           {actions && <div className="ws-page-actions">{actions}</div>}
         </header>
@@ -255,7 +354,7 @@ function PageShell({
   );
 }
 
-function RemotePage() {
+function RemotePage({ leadingAction }: { leadingAction?: ReactNode }) {
   const t = useT();
   const [scanRequest, setScanRequest] = useState(0);
   const busy = useStore((s) => !!s.draft?.busy);
@@ -302,6 +401,7 @@ function RemotePage() {
   return (
     <PageShell
       title={t("nav.remote")}
+      leadingAction={leadingAction}
       actions={
         <button type="button" className="btn btn-sm btn-tonal discover-action" disabled={busy}
           onClick={() => setScanRequest((n) => n + 1)}>
@@ -419,7 +519,7 @@ function ThisPcHeroStrip() {
   );
 }
 
-function DevicesPage() {
+function DevicesPage({ leadingAction }: { leadingAction?: ReactNode }) {
   const t = useT();
   const app = useStore((s) => s.app);
   const draft = useStore((s) => s.draft);
@@ -495,6 +595,7 @@ function DevicesPage() {
   return (
     <PageShell
       title={t("nav.devices")}
+      leadingAction={leadingAction}
       actions={
         <button type="button" className="btn btn-sm btn-primary" onClick={() => store.setNavPage("remote")}>
           <IconBolt size={14} />
@@ -508,10 +609,10 @@ function DevicesPage() {
   );
 }
 
-function SharePage() {
+function SharePage({ leadingAction }: { leadingAction?: ReactNode }) {
   const t = useT();
   return (
-    <PageShell title={t("nav.share")}>
+    <PageShell title={t("nav.share")} leadingAction={leadingAction}>
       <IosScreenShare />
     </PageShell>
   );
@@ -519,13 +620,14 @@ function SharePage() {
 
 type DropSubView = "quick" | "transfer" | "pair" | "settings";
 
-function DropPage() {
+function DropPage({ leadingAction }: { leadingAction?: ReactNode }) {
   const t = useT();
   const [subView, setSubView] = useState<DropSubView>("quick");
 
   return (
     <PageShell
       title={t("nav.drop")}
+      leadingAction={leadingAction}
       subnav={
         <div className="ws-subtabs" role="tablist" aria-label={t("nav.drop")}>
           <button
@@ -600,7 +702,7 @@ interface SubTabItem {
   show: boolean;
 }
 
-function SettingsPage() {
+function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
   const t = useT();
   const section = useStore((s) => s.settingsSection);
   const app = useStore((s) => s.app);
@@ -761,23 +863,266 @@ function SettingsPage() {
   const tabs = rawTabs.filter((x) => x.show);
   const activeSection: SettingsSection = tabs.some((x) => x.id === section) ? section : "general";
 
+  const activeTabMeta = tabs.find((x) => x.id === activeSection) ?? tabs[0];
+  const maskedPhone = account?.phone
+    ? account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")
+    : "";
+
+  const searchResultsCard = (
+    <div className="st-card">
+      {searchHits.length === 0 ? (
+        <div className="st-row muted small">{t("settings.searchEmpty")}</div>
+      ) : (
+        searchHits.map((item) => {
+          const checked = searchToggleChecked(item);
+          return (
+            <div key={item.id} className="st-row">
+              <div className="st-row-main">
+                <span className="st-row-title">{t(item.titleKey as never)}</span>
+                <span className="st-row-hint">{t(item.descKey as never)}</span>
+              </div>
+              {checked !== null ? (
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={checked}
+                  onChange={() => runSearchAction(item)}
+                />
+              ) : (
+                <button type="button" className="btn btn-sm" onClick={() => runSearchAction(item)}>
+                  前往
+                </button>
+              )}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  const scenariosSection = (
+    <section className="st-section">
+      <div className="st-section-title">{t("settings.scenariosTitle")}</div>
+      <div className="st-scenario-grid">
+        {SETTINGS_SCENARIOS.map((sc) => {
+          const active = activeScenario === sc.id;
+          return (
+            <button
+              key={sc.id}
+              type="button"
+              className={`st-scenario-pill ${active ? "active" : ""}`}
+              aria-pressed={active}
+              onClick={() => applyScenario(sc)}
+            >
+              <div className="st-scenario-head">
+                <strong>{t(`settings.scenario.${sc.id}` as never)}</strong>
+                {active && <span className="st-scenario-badge">{t("settings.scenario.active")}</span>}
+              </div>
+              <span className="st-scenario-desc">{t(`settings.scenario.${sc.id}.desc` as never)}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="st-card">
+        <label className="st-row">
+          <span className="st-row-main">
+            <span className="st-row-title">{t("privacy.auto")}</span>
+            <span className="st-row-hint">{t("privacy.autoHint")}</span>
+          </span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={autoPrivacy}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setOfficePrivacy(on);
+              const live = store.get().sessions.filter((s) => s.state === "live" && !s.viewOnly);
+              if (on) {
+                store.setMuteHostAudio(true);
+                for (const s of live) s.setMuteHostAudio(true);
+                if (live.length === 1) live[0].requestOfficePrivacy();
+              } else {
+                for (const s of live) {
+                  if (s.officePrivacyRequested || s.privacyState === "on" || s.privacyState === "starting") {
+                    s.setPrivacy(false);
+                  }
+                }
+              }
+            }}
+          />
+        </label>
+        <label className="st-row">
+          <span className="st-row-main">
+            <span className="st-row-title">{t("session.muteHostAudio")}</span>
+            <span className="st-row-hint">{t("session.muteHostAudioHint")}</span>
+          </span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={muteHostAudio}
+            onChange={(e) => {
+              const on = e.target.checked;
+              store.setMuteHostAudio(on);
+              for (const s of store.get().sessions) {
+                if (s.state === "live" && !s.viewOnly) s.setMuteHostAudio(on);
+              }
+            }}
+          />
+        </label>
+        <label className="st-row">
+          <span className="st-row-main">
+            <span className="st-row-title">{t("session.showStats")}</span>
+            <span className="st-row-hint">{t("session.showStatsHint")}</span>
+          </span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={showStats}
+            onChange={(e) => store.setShowStats(e.target.checked)}
+          />
+        </label>
+        <label className="st-row">
+          <span className="st-row-main">
+            <span className="st-row-title">{t("session.localCursor")}</span>
+          </span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={localCursor}
+            onChange={(e) => store.setLocalCursor(e.target.checked)}
+          />
+        </label>
+      </div>
+    </section>
+  );
+
+  if (!IOS) {
+    return (
+      <div className="ws-page">
+        <div className="ws-page-inner">
+          <div className="ds-settings-shell">
+            <aside className="ds-settings-rail" aria-label={t("settings.title")}>
+              <div className="ds-settings-rail-head">
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  {leadingAction}
+                  <h1>{t("settings.title")}</h1>
+                </div>
+              </div>
+
+              <label className="ds-settings-search">
+                <IconSearch size={14} />
+                <input
+                  value={searchQuery}
+                  placeholder={t("settings.searchPlaceholder")}
+                  aria-label={t("settings.searchPlaceholder")}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === "Escape" && setSearchQuery("")}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="ds-search-clear"
+                    aria-label={t("connect.clear")}
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                )}
+              </label>
+
+              <nav className="ds-nav-list" role="tablist" aria-label={t("settings.title")}>
+                {tabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={!searchQuery.trim() && activeSection === tab.id}
+                    className={`ds-nav-btn ${!searchQuery.trim() && activeSection === tab.id ? "active" : ""}`}
+                    onClick={() => {
+                      setSearchQuery("");
+                      store.setSettingsSection(tab.id);
+                    }}
+                  >
+                    {tab.icon}
+                    <span className="ws-nav-label">{tab.label}</span>
+                    {tab.dot && <span className="st-nav-dot" />}
+                  </button>
+                ))}
+              </nav>
+
+              {accountMode && account?.loggedIn && hasSync && (
+                <button
+                  type="button"
+                  className="ds-rail-account"
+                  onClick={() => {
+                    setSearchQuery("");
+                    store.setSettingsSection("sync");
+                  }}
+                >
+                  <span className="ws-account-avatar">
+                    <IconShield size={13} />
+                  </span>
+                  <div className="ds-rail-account-meta">
+                    <strong className="mono ellipsis">{maskedPhone || t("settings.tab.account")}</strong>
+                    <span className="ellipsis">{app?.hostname || t("settings.tab.account")}</span>
+                  </div>
+                </button>
+              )}
+            </aside>
+
+            <main className="ds-settings-main">
+              <div className="ds-settings-content">
+                {searchQuery.trim() ? (
+                  <>
+                    <div className="ds-settings-pane-head">
+                      <div>
+                        <h2>{t("settings.searchResults", { count: searchHits.length })}</h2>
+                        <p>{searchQuery.trim()}</p>
+                      </div>
+                      <button type="button" className="btn btn-sm" onClick={() => setSearchQuery("")}>
+                        {t("connect.clear")}
+                      </button>
+                    </div>
+                    {searchResultsCard}
+                  </>
+                ) : (
+                  <>
+                    <div className="ds-settings-pane-head">
+                      <div>
+                        <h2>{activeTabMeta?.label ?? t("settings.title")}</h2>
+                        <p>{t(`settings.desc.${activeSection}` as never)}</p>
+                      </div>
+                    </div>
+
+                    {activeSection === "general" && (
+                      <div className="st-stack">
+                        {scenariosSection}
+                        <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+                        {update?.enabled && api.updates && (
+                          <section className="st-section">
+                            <div className="st-section-title">{t("settings.tab.updates")}</div>
+                            <UpdateSettingsTab />
+                          </section>
+                        )}
+                      </div>
+                    )}
+                    {activeSection === "host" && <HostSettingsTab />}
+                    {activeSection === "server" && <ServerSettingsTab />}
+                    {activeSection === "sync" && <SyncSettingsTab />}
+                  </>
+                )}
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <PageShell
       title={t("settings.title")}
-      actions={
-        !IOS ? (
-          <label className="nt-search st-global-search">
-            <IconSearch size={14} />
-            <input
-              value={searchQuery}
-              placeholder={t("settings.searchPlaceholder")}
-              aria-label={t("settings.searchPlaceholder")}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setSearchQuery("")}
-            />
-          </label>
-        ) : undefined
-      }
+      leadingAction={leadingAction}
       subnav={
         tabs.length > 1 ? (
           <div className="ws-subtabs" role="tablist" aria-label={t("settings.title")}>
@@ -799,204 +1144,57 @@ function SettingsPage() {
         ) : undefined
       }
     >
-      {searchQuery.trim() ? (
-        <div className="st-settings-wrap">
-          <div className="st-card">
-            {searchHits.length === 0 ? (
-              <div className="st-row muted small">{t("settings.searchEmpty")}</div>
-            ) : (
-              searchHits.map((item) => {
-                const checked = searchToggleChecked(item);
-                return (
-                  <div key={item.id} className="st-row">
-                    <div className="st-row-main">
-                      <span className="st-row-title">{t(item.titleKey as never)}</span>
-                      <span className="st-row-hint">{t(item.descKey as never)}</span>
-                    </div>
-                    {checked !== null ? (
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={checked}
-                        onChange={() => runSearchAction(item)}
-                      />
-                    ) : (
-                      <button type="button" className="btn btn-sm" onClick={() => runSearchAction(item)}>
-                        前往
-                      </button>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="st-settings-wrap">
-          {accountMode && account?.loggedIn && (
-            <section className="uu-profile-hero" aria-label={t("settings.tab.account")}>
-              <div className="uu-profile-hero-left">
-                <span className="uu-profile-hero-avatar">
-                  <IconShield size={20} />
+      <div className="st-settings-wrap">
+        {accountMode && account?.loggedIn && (
+          <section className="uu-profile-hero" aria-label={t("settings.tab.account")}>
+            <div className="uu-profile-hero-left">
+              <span className="uu-profile-hero-avatar">
+                <IconShield size={20} />
+              </span>
+              <div className="uu-profile-hero-meta">
+                <strong className="mono ellipsis">{maskedPhone}</strong>
+                <span className="muted small">
+                  {t("settings.tab.account")}
+                  {app?.hostname ? ` · ${app.hostname}` : ""}
                 </span>
-                <div className="uu-profile-hero-meta">
-                  <strong className="mono ellipsis">
-                    {account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")}
-                  </strong>
-                  <span className="muted small">
-                    {t("settings.tab.account")}
-                    {app?.hostname ? ` · ${app.hostname}` : ""}
-                  </span>
-                </div>
-              </div>
-              <div className="uu-profile-hero-actions">
-                {IOS && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-tonal"
-                    onClick={() => void scanAndApplyIosQr()}
-                  >
-                    <IconQr size={14} />
-                    <span>{t("qr.scanLoginPc")}</span>
-                  </button>
-                )}
-                {activeSection !== "sync" && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => store.setSettingsSection("sync")}
-                  >
-                    <span>{t("settings.tab.account")}</span>
-                  </button>
-                )}
-              </div>
-            </section>
-          )}
-          {activeSection === "general" && (
-            IOS ? (
-              <div className="st-stack">
-                {update?.enabled && api.updates && (
-                  <section className="st-section">
-                    <div className="st-section-title">{t("settings.tab.updates")}</div>
-                    <UpdateSettingsTab />
-                  </section>
-                )}
-                <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
-              </div>
-            ) : (
-            <div className="st-col-split">
-              <div className="st-col">
-                <section className="st-section">
-                  <div className="st-section-title">{t("settings.scenariosTitle")}</div>
-                  <div className="st-scenario-grid">
-                    {SETTINGS_SCENARIOS.map((sc) => {
-                      const active = activeScenario === sc.id;
-                      return (
-                        <button
-                          key={sc.id}
-                          type="button"
-                          className={`st-scenario-pill ${active ? "active" : ""}`}
-                          aria-pressed={active}
-                          onClick={() => applyScenario(sc)}
-                        >
-                          <div className="st-scenario-head">
-                            <strong>{t(`settings.scenario.${sc.id}` as never)}</strong>
-                            {active && <span className="st-scenario-badge">{t("settings.scenario.active")}</span>}
-                          </div>
-                          <span className="st-scenario-desc">{t(`settings.scenario.${sc.id}.desc` as never)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="st-card">
-                    <label className="st-row">
-                      <span className="st-row-main">
-                        <span className="st-row-title">{t("privacy.auto")}</span>
-                        <span className="st-row-hint">{t("privacy.autoHint")}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={autoPrivacy}
-                        onChange={(e) => {
-                          const on = e.target.checked;
-                          setOfficePrivacy(on);
-                          const live = store.get().sessions.filter((s) => s.state === "live" && !s.viewOnly);
-                          if (on) {
-                            store.setMuteHostAudio(true);
-                            for (const s of live) s.setMuteHostAudio(true);
-                            if (live.length === 1) live[0].requestOfficePrivacy();
-                          } else {
-                            for (const s of live) {
-                              if (s.officePrivacyRequested || s.privacyState === "on" || s.privacyState === "starting") {
-                                s.setPrivacy(false);
-                              }
-                            }
-                          }
-                        }}
-                      />
-                    </label>
-                    <label className="st-row">
-                      <span className="st-row-main">
-                        <span className="st-row-title">{t("session.muteHostAudio")}</span>
-                        <span className="st-row-hint">{t("session.muteHostAudioHint")}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={muteHostAudio}
-                        onChange={(e) => {
-                          const on = e.target.checked;
-                          store.setMuteHostAudio(on);
-                          for (const s of store.get().sessions) {
-                            if (s.state === "live" && !s.viewOnly) s.setMuteHostAudio(on);
-                          }
-                        }}
-                      />
-                    </label>
-                    <label className="st-row">
-                      <span className="st-row-main">
-                        <span className="st-row-title">{t("session.showStats")}</span>
-                        <span className="st-row-hint">{t("session.showStatsHint")}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={showStats}
-                        onChange={(e) => store.setShowStats(e.target.checked)}
-                      />
-                    </label>
-                    <label className="st-row">
-                      <span className="st-row-main">
-                        <span className="st-row-title">{t("session.localCursor")}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={localCursor}
-                        onChange={(e) => store.setLocalCursor(e.target.checked)}
-                      />
-                    </label>
-                  </div>
-                </section>
-              {update?.enabled && api.updates && (
-                <section className="st-section">
-                  <div className="st-section-title">{t("settings.tab.updates")}</div>
-                  <UpdateSettingsTab />
-                </section>
-              )}
-              </div>
-              <div className="st-col">
-                <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
               </div>
             </div>
-            )
-          )}
-          {activeSection === "host" && <HostSettingsTab />}
-          {activeSection === "server" && <ServerSettingsTab />}
-          {activeSection === "sync" && <SyncSettingsTab />}
-        </div>
-      )}
+            <div className="uu-profile-hero-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-tonal"
+                onClick={() => void scanAndApplyIosQr()}
+              >
+                <IconQr size={14} />
+                <span>{t("qr.scanLoginPc")}</span>
+              </button>
+              {activeSection !== "sync" && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => store.setSettingsSection("sync")}
+                >
+                  <span>{t("settings.tab.account")}</span>
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+        {activeSection === "general" && (
+          <div className="st-stack">
+            {update?.enabled && api.updates && (
+              <section className="st-section">
+                <div className="st-section-title">{t("settings.tab.updates")}</div>
+                <UpdateSettingsTab />
+              </section>
+            )}
+            <GeneralSettingsTab onClose={() => store.setNavPage("remote")} />
+          </div>
+        )}
+        {activeSection === "host" && <HostSettingsTab />}
+        {activeSection === "server" && <ServerSettingsTab />}
+        {activeSection === "sync" && <SyncSettingsTab />}
+      </div>
     </PageShell>
   );
 }

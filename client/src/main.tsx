@@ -5,6 +5,7 @@ import { App } from "./App";
 import { loadScopedThemeMode, store } from "./lib/store";
 import { initThemeSync } from "./lib/theme";
 import "./styles.css";
+import "./design-system.css";
 
 if (IOS && window.visualViewport) {
   const viewport = window.visualViewport;

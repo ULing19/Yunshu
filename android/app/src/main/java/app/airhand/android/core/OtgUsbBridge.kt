@@ -558,6 +558,7 @@ object OtgUsbBridge {
         override fun stop() {
             running.set(false)
             runCatching { activeClient.getAndSet(null)?.close() }
+            runCatching { activeConn.getAndSet(null)?.close() }
             runCatching { serverSocket?.close() }
         }
 
@@ -992,6 +993,7 @@ object OtgUsbBridge {
 
         private val running = AtomicBoolean(false)
         private val activeClient = AtomicReference<Socket?>(null)
+        private val activeConn = AtomicReference<UsbDeviceConnection?>(null)
         private val activeSessionDone = AtomicReference<CountDownLatch?>(null)
         private val importLock = Any()
         private var serverSocket: ServerSocket? = null
@@ -1035,6 +1037,7 @@ object OtgUsbBridge {
         override fun stop() {
             running.set(false)
             runCatching { activeClient.getAndSet(null)?.close() }
+            runCatching { activeConn.getAndSet(null)?.close() }
             runCatching { serverSocket?.close() }
         }
 
@@ -1100,13 +1103,15 @@ object OtgUsbBridge {
                             output.flush()
                             return
                         }
-                        // 独占单客户端：新导入到来时先关闭旧连接并等待旧接口释放完成，杜绝双句柄冲突
+                        // 独占单客户端：新导入到来时先关闭旧连接与旧 USB 句柄并等待旧接口完全释放，杜绝双句柄 EP0 冲突
                         synchronized(importLock) {
                             val prevSock = activeClient.getAndSet(socket)
+                            val prevConn = activeConn.getAndSet(null)
                             val prevLatch = activeSessionDone.get()
                             if (prevSock != null && prevSock !== socket) {
                                 runCatching { prevSock.close() }
-                                prevLatch?.await(250, TimeUnit.MILLISECONDS)
+                                runCatching { prevConn?.close() }
+                                prevLatch?.await(1500, TimeUnit.MILLISECONDS)
                             }
                             myLatch = CountDownLatch(1)
                             activeSessionDone.set(myLatch)
@@ -1120,6 +1125,7 @@ object OtgUsbBridge {
                             output.flush()
                             return
                         }
+                        activeConn.set(conn)
                         val epMap = ConcurrentHashMap<Int, UsbEndpoint>()
                         val claimedLock = Any()
                         synchronized(claimedLock) {
@@ -1132,37 +1138,24 @@ object OtgUsbBridge {
                                 }
                             }
                         }
-                        val isMassStorage = (0 until liveDev.interfaceCount).any {
-                            liveDev.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE
-                        }
                         val isReopen = !previouslyOpenedDevices.add(liveDev.deviceName)
                         if (isReopen) {
-                            // 同一物理设备未拔插二次共享：经 USBDEVFS_SETINTERFACE 将 Android xHCI
-                            // 与设备端全部端点 DATA0/DATA1 翻转位同步归零（不会触发总线重枚举）
+                            // 仅对确实存在多个 alternateSetting 的接口在二次打开时恢复 alt=0；
+                            // 单 alt=0 外设（如 Alcor AU9540 智能卡读卡器、Synaptics FS7605 指纹仪）调用
+                            // USBDEVFS_SETINTERFACE 会触发 5s 内核超时或将固件锁死为 Code 10 / Code 43！
+                            val altCountById = mutableMapOf<Int, Int>()
+                            for (i in 0 until liveDev.interfaceCount) {
+                                val id = liveDev.getInterface(i).id
+                                altCountById[id] = (altCountById[id] ?: 0) + 1
+                            }
                             synchronized(claimedLock) {
                                 for (intf in claimed) {
-                                    runCatching { conn.setInterface(intf) }
-                                }
-                            }
-                            if (!isMassStorage) {
-                                val drainBuf = ByteArray(1024)
-                                for (ep in epMap.values) {
-                                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                                        ep.direction == UsbConstants.USB_DIR_IN
-                                    ) {
-                                        var drained = 0
-                                        repeat(4) {
-                                            val n = runCatching { conn.bulkTransfer(ep, drainBuf, drainBuf.size, 15) }.getOrDefault(-1)
-                                            if (n <= 0) return@repeat
-                                            drained += n
-                                        }
-                                        if (drained > 0) {
-                                            Log.d(TAG, "USB/IP drained $drained stale bytes on ep=0x${ep.address.toString(16)} ($busid)")
-                                        }
+                                    if ((altCountById[intf.id] ?: 1) > 1) {
+                                        runCatching { conn.setInterface(intf) }
                                     }
                                 }
                             }
-                            Log.i(TAG, "USB/IP reopen reset interfaces for $busid dev=${liveDev.deviceName}")
+                            Log.i(TAG, "USB/IP reopen ready for $busid dev=${liveDev.deviceName}")
                         }
                         output.writeShort(version)
                         output.writeShort(OP_REP_IMPORT)
@@ -1179,6 +1172,7 @@ object OtgUsbBridge {
             } finally {
                 claimed.forEach { runCatching { conn?.releaseInterface(it) } }
                 runCatching { conn?.close() }
+                if (conn != null) activeConn.compareAndSet(conn, null)
                 runCatching { socket.close() }
                 activeClient.compareAndSet(socket, null)
                 myLatch?.countDown()
@@ -1268,6 +1262,23 @@ object OtgUsbBridge {
             close()
         }
 
+        private fun sanitizeDeviceDescriptor(bytes: ByteArray): ByteArray {
+            if (bytes.size >= 8 && (bytes[0].toInt() and 0xFF) == 18 && (bytes[1].toInt() and 0xFF) == 1) {
+                val bcdUsb = (bytes[2].toInt() and 0xFF) or ((bytes[3].toInt() and 0xFF) shl 8)
+                val maxPkt0 = bytes[7].toInt() and 0xFF
+                // USB 2.01+ (LPM/BOS) with bMaxPacketSize0 != 64 (e.g. Alcor Micro AU9540 Smartcard Reader 058f:9540
+                // reporting bcdUSB=0x0201 & maxPkt0=8) fails Windows USBHUB3 DEVICE_DESCRIPTOR_VALIDATION_FAILURE (Code 43).
+                // Clamp to spec-clean USB 2.0 (0x0200) since USB/IP v1.1.1 does not tunnel LPM/BOS.
+                if (bcdUsb in 0x0201..0x02FF && maxPkt0 != 64) {
+                    val copy = bytes.copyOf()
+                    copy[2] = 0x00
+                    copy[3] = 0x02
+                    return copy
+                }
+            }
+            return bytes
+        }
+
         private fun sanitizeConfigDescriptor(bytes: ByteArray): ByteArray {
             if (bytes.size >= 8 && (bytes[1].toInt() and 0xFF) == 2 && (bytes[7].toInt() and 0x20) != 0) {
                 val copy = bytes.copyOf()
@@ -1278,11 +1289,36 @@ object OtgUsbBridge {
             return bytes
         }
 
+        private fun fallbackStringDescriptor(dev: UsbDevice, rawDesc: ByteArray?, descIdx: Int, maxLen: Int): ByteArray? {
+            if (maxLen < 2) return null
+            if (descIdx == 0) {
+                val lang = byteArrayOf(4, 3, 0x09, 0x04) // en-US (0x0409)
+                return lang.copyOf(minOf(lang.size, maxLen))
+            }
+            if (rawDesc == null || rawDesc.size < 18) return null
+            val iMfg = rawDesc[14].toInt() and 0xFF
+            val iProd = rawDesc[15].toInt() and 0xFF
+            val iSer = rawDesc[16].toInt() and 0xFF
+            val text = when (descIdx) {
+                iMfg -> runCatching { dev.manufacturerName }.getOrNull()
+                iProd -> runCatching { dev.productName }.getOrNull()
+                iSer -> runCatching { dev.serialNumber }.getOrNull()
+                else -> null
+            } ?: return null
+            val utf16 = text.toByteArray(Charsets.UTF_16LE)
+            val totalLen = minOf(254, 2 + utf16.size)
+            val full = ByteArray(totalLen)
+            full[0] = totalLen.toByte()
+            full[1] = 3
+            System.arraycopy(utf16, 0, full, 2, totalLen - 2)
+            return full.copyOf(minOf(full.size, maxLen))
+        }
+
         private fun fallbackDescriptor(rawDesc: ByteArray?, descType: Int, descIdx: Int, maxLen: Int): ByteArray? {
             if (rawDesc == null || rawDesc.size < 18) return null
             if (descType == 1 && descIdx == 0) {
                 val len = minOf(maxLen, rawDesc[0].toInt() and 0xFF, rawDesc.size)
-                return if (len > 0) rawDesc.copyOfRange(0, len) else null
+                return if (len > 0) sanitizeDeviceDescriptor(rawDesc.copyOfRange(0, len)) else null
             }
             if (descType == 2) {
                 var off = rawDesc[0].toInt() and 0xFF
@@ -1461,15 +1497,15 @@ object OtgUsbBridge {
                             val cancelled = AtomicBoolean(false)
                             activeUrbs[seqnum] = cancelled
 
-                            // 中断端点与非存储设备 Bulk IN（≤16KB）统一走 Android UsbRequest 异步提交 + requestWait 回收，
-                            // 彻底消除 250ms 阻塞轮询反复 usb_kill_urb 与 CMD_UNLINK 吞包问题；
+                            // 中断端点与非存储设备 Bulk IN（≤64KB）统一走 Android UsbRequest 异步提交 + requestWait 回收，
+                            // 彻底消除 1500ms 阻塞轮询反复 usb_kill_urb 与 CMD_UNLINK 吞包问题（修复指纹识别仪大包与取消时 Code 43）；
                             // U 盘 Mass Storage 继续走 bulkTransfer 以保留 -EPIPE STALL 检测
                             if (epNum != 0) {
                                 val addr = epNum or (if (direction == 1) UsbConstants.USB_DIR_IN else UsbConstants.USB_DIR_OUT)
                                 val ep = epMap[addr]
                                 val useAsyncUsbReq = ep != null && (
                                     ep.type == UsbConstants.USB_ENDPOINT_XFER_INT ||
-                                        (!isMassStorage && direction == 1 && ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && bufLen in 1..16384)
+                                        (!isMassStorage && direction == 1 && ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && bufLen in 1..65536)
                                     )
                                 if (useAsyncUsbReq) {
                                     ensureIntReaper()
@@ -1634,17 +1670,24 @@ object OtgUsbBridge {
                                                 if (n >= 0) {
                                                     actualLen = minOf(n, bufLen)
                                                     if (isIn && transferBuf != null) {
-                                                        inPayload = if (reqType == 0x80 && req == 0x06 && ((value ushr 8) and 0xFF) == 2) {
+                                                        val dType = (value ushr 8) and 0xFF
+                                                        inPayload = if (reqType == 0x80 && req == 0x06 && dType == 1) {
+                                                            sanitizeDeviceDescriptor(transferBuf)
+                                                        } else if (reqType == 0x80 && req == 0x06 && dType == 2) {
                                                             sanitizeConfigDescriptor(transferBuf)
                                                         } else {
                                                             transferBuf
                                                         }
                                                     }
                                                 } else if (reqType == 0x80 && req == 0x06 && isIn) {
-                                                    // GET_DESCRIPTOR 兜底：直接从 Android 缓存的 rawDescriptors 提取设备/配置描述符
+                                                    // GET_DESCRIPTOR 兜底：从 Android 缓存的 rawDescriptors/属性合成设备、配置或字符串描述符
                                                     val descType = (value ushr 8) and 0xFF
                                                     val descIdx = value and 0xFF
-                                                    val fb = fallbackDescriptor(rawDesc, descType, descIdx, minOf(length, bufLen))
+                                                    val fb = if (descType == 3) {
+                                                        fallbackStringDescriptor(liveDev, rawDesc, descIdx, minOf(length, bufLen))
+                                                    } else {
+                                                        fallbackDescriptor(rawDesc, descType, descIdx, minOf(length, bufLen))
+                                                    }
                                                     if (fb != null) {
                                                         actualLen = minOf(fb.size, bufLen)
                                                         inPayload = fb

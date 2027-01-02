@@ -285,7 +285,7 @@ fun PageHeader(
     }
 }
 
-/** 规整圆角分组容器：UU 远程清晰克制卡片质感 */
+/** 规整圆角分组容器：UU 远程 × Linear 扁平清晰描边质感 */
 @Composable
 fun SettingsGroupCard(
     modifier: Modifier = Modifier,
@@ -296,10 +296,10 @@ fun SettingsGroupCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = if (isDark) 0.dp else 1.5.dp,
-        border = cardBorder(alpha = if (isDark) 0.42f else 0.30f),
+        shadowElevation = 0.dp,
+        border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
     ) {
         Column(Modifier.padding(vertical = 4.dp), content = content)
     }

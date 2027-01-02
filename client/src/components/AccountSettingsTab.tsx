@@ -382,10 +382,9 @@ export function AccountSettingsTab() {
   };
 
   return (
-    <div className="st-col-split">
-      <div className="st-col">
-        {/* 分组 1：受邀账号与安全卡片 */}
-        <section className="st-section">
+    <div className="st-stack">
+      {/* 分组 1：受邀账号与安全卡片 */}
+      <section className="st-section">
         <div className="st-section-title">{t("account.sectionTitle")}</div>
         <div className="st-card account-card">
           <div className="account-hero">
@@ -685,8 +684,6 @@ export function AccountSettingsTab() {
       )}
 
       {/* 分组 2：账号单份云同步（全设备共享复用） */}
-      </div>
-      <div className="st-col">
       {syncApi && (
         <section className="st-section">
           <div className="st-section-title">{t("account.sync.title")}</div>
@@ -831,7 +828,6 @@ export function AccountSettingsTab() {
           }}
         />
       )}
-      </div>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api, type FsEntry, type FsReq, type FsResp, type FsRoot, type RoomPeerInfo, type SavedDevice } from "../lib/api";
@@ -473,6 +474,12 @@ function PaneView({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [propsTarget, setPropsTarget] = useState<{ entry: FsEntry; kind: string } | null>(null);
   const [propsCopied, setPropsCopied] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    entry: FsEntry | null;
+    kind: string;
+  } | null>(null);
   const [dialog, setDialog] = useState<
     | { kind: "mkdir"; value: string }
     | { kind: "rename"; entry: FsEntry; value: string }
@@ -481,6 +488,42 @@ function PaneView({
   >(null);
   const lastClickedIdx = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onDown = (e: PointerEvent) => {
+      if (!ctxMenuRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [ctxMenu]);
+
+  const openCtxAt = (clientX: number, clientY: number, entry: FsEntry | null, kind: string) => {
+    if (IOS) return;
+    const menuW = 220;
+    const menuH = entry ? 310 : 160;
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
+    setCtxMenu({ x, y, entry, kind });
+  };
+
+  const copyPlain = (text: string) => {
+    if (IOS) void writeIosClipboard(text);
+    else void navigator.clipboard?.writeText(text).catch(() => {});
+  };
 
   const toggleSort = (key: "name" | "mtime" | "size") => {
     if (sortKey === key) {
@@ -731,7 +774,15 @@ function PaneView({
       </div>
 
       {/* UU Table or Quick-Drop-Only Room Peer Card */}
-      <div className="dp2-table-wrap">
+      <div
+        className="dp2-table-wrap"
+        onContextMenu={(e) => {
+          if (IOS) return;
+          if ((e.target as HTMLElement).closest("tr.dp2-row")) return;
+          e.preventDefault();
+          openCtxAt(e.clientX, e.clientY, null, "bg");
+        }}
+      >
         {!selectedId ? (
           <div className="dp2-empty muted small">{t("dp.notConnected")}</div>
         ) : isQuickOnlyPeer ? (
@@ -838,6 +889,15 @@ function PaneView({
                         if (!canSelect) return;
                         if ((e.target as HTMLElement).closest("input,button")) return;
                         toggleOne(entry, idx, e.shiftKey);
+                      }}
+                      onContextMenu={(e) => {
+                        if (IOS) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (canSelect && !selectedPaths.has(entry.path)) {
+                          onChangeSelected(new Set([entry.path]));
+                        }
+                        openCtxAt(e.clientX, e.clientY, entry, kind);
                       }}
                       onDoubleClick={() => {
                         if (entry.isDir) onNavigate(entry.path);
@@ -987,7 +1047,212 @@ function PaneView({
         </div>
       </div>
 
-      {propsTarget && (
+      {ctxMenu && !IOS && createPortal(
+        <div
+          ref={ctxMenuRef}
+          className="dp2-ctx-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          role="menu"
+        >
+          {ctxMenu.entry ? (() => {
+            const entry = ctxMenu.entry!;
+            const canPreview = !isRoot && !entry.isDir && !!detectPreviewKind(entry.name);
+            const canTransfer = canSend && (!isRoot || ctxMenu.kind !== "drive");
+            const isLocal = selectedId === "local" && api.kind === "desktop";
+            return (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    if (entry.isDir) onNavigate(entry.path);
+                    else if (isLocal) void invoke("scandrop_open_file", { path: entry.path });
+                    else if (canPreview) onPreview(entry);
+                  }}
+                >
+                  {entry.isDir ? <IconFolder size={14} /> : <IconExternal size={14} />}
+                  <span className="dp2-ctx-item-label">{t("dp.ctxOpen")}</span>
+                </button>
+                {canPreview && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dp2-ctx-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      onPreview(entry);
+                    }}
+                  >
+                    <IconEye size={14} />
+                    <span className="dp2-ctx-item-label">{t("explorer.preview")}</span>
+                  </button>
+                )}
+                {canTransfer && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dp2-ctx-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      onChangeSelected(new Set([entry.path]));
+                      window.setTimeout(() => onSendSelected(), 0);
+                    }}
+                  >
+                    <IconArrowRight size={14} />
+                    <span className="dp2-ctx-item-label">
+                      {t(side === "left" ? "dp.sendToRight" : "dp.sendToLeft")}
+                    </span>
+                  </button>
+                )}
+                <div className="dp2-ctx-sep" />
+                {isLocal && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dp2-ctx-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void invoke("scandrop_open_folder", { path: entry.path });
+                    }}
+                  >
+                    <IconFolder size={14} />
+                    <span className="dp2-ctx-item-label">{t("dp.ctxReveal")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    copyPlain(entry.path);
+                    setCtxMenu(null);
+                  }}
+                >
+                  <IconCopy size={14} />
+                  <span className="dp2-ctx-item-label">{t("dp.ctxCopyPath")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    copyPlain(entry.name);
+                    setCtxMenu(null);
+                  }}
+                >
+                  <IconFileText size={14} />
+                  <span className="dp2-ctx-item-label">{t("dp.ctxCopyName")}</span>
+                </button>
+                {!isRoot && (
+                  <>
+                    <div className="dp2-ctx-sep" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dp2-ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        setDialog({ kind: "rename", entry, value: entry.name });
+                      }}
+                    >
+                      <IconPencil size={14} />
+                      <span className="dp2-ctx-item-label">{t("dp.rename")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dp2-ctx-item danger"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        setDialog({ kind: "delete", entry });
+                      }}
+                    >
+                      <IconClose size={14} />
+                      <span className="dp2-ctx-item-label">{t("explorer.delete")}</span>
+                    </button>
+                  </>
+                )}
+                <div className="dp2-ctx-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    setPropsCopied(false);
+                    setPropsTarget({ entry, kind: ctxMenu.kind });
+                  }}
+                >
+                  <IconInfo size={14} />
+                  <span className="dp2-ctx-item-label">{t("dp.propsAction")}</span>
+                </button>
+              </>
+            );
+          })() : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="dp2-ctx-item"
+                onClick={() => {
+                  setCtxMenu(null);
+                  onRefresh();
+                }}
+              >
+                <IconRefresh size={14} />
+                <span className="dp2-ctx-item-label">{t("dp.refresh")}</span>
+              </button>
+              {adapter && !isRoot && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    setDialog({ kind: "mkdir", value: "" });
+                  }}
+                >
+                  <IconPlus size={14} />
+                  <span className="dp2-ctx-item-label">{t("explorer.mkdir")}</span>
+                </button>
+              )}
+              {selectedId === "local" && api.kind === "desktop" && !isRoot && cwd && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    void invoke("scandrop_open_folder", { path: cwd });
+                  }}
+                >
+                  <IconFolder size={14} />
+                  <span className="dp2-ctx-item-label">{t("dp.ctxOpenDir")}</span>
+                </button>
+              )}
+              {!isRoot && cwd && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dp2-ctx-item"
+                  onClick={() => {
+                    copyPlain(cwd);
+                    setCtxMenu(null);
+                  }}
+                >
+                  <IconCopy size={14} />
+                  <span className="dp2-ctx-item-label">{t("dp.ctxCopyDirPath")}</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>,
+        document.body,
+      )}
+
+      {propsTarget && createPortal(
         <div className="modal-backdrop" style={{ zIndex: 1300 }} onPointerDown={(e) => e.target === e.currentTarget && setPropsTarget(null)}>
           <div className="modal confirm-modal" style={{ maxWidth: 420 }}>
             <div className="modal-head">
@@ -1042,12 +1307,7 @@ function PaneView({
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
-                  const p = propsTarget.entry.path;
-                  if (IOS) {
-                    void writeIosClipboard(p);
-                  } else {
-                    void navigator.clipboard?.writeText(p).catch(() => {});
-                  }
+                  copyPlain(propsTarget.entry.path);
                   setPropsCopied(true);
                 }}
               >
@@ -1058,10 +1318,11 @@ function PaneView({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {dialog && (
+      {dialog && createPortal(
         <div className="modal-backdrop" style={{ zIndex: 1300 }} onPointerDown={(e) => e.target === e.currentTarget && setDialog(null)}>
           <div className="modal confirm-modal" style={{ maxWidth: 360 }}>
             <div className="modal-head">
@@ -1105,7 +1366,8 @@ function PaneView({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </section>
   );
@@ -1150,6 +1412,8 @@ export function DualPaneFileTransfer({
   const previewRev = usePreviewRevision();
   const [terminalTarget, setTerminalTarget] = useState<{ target: RemoteTarget; cwd?: string } | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewZoomed, setPreviewZoomed] = useState(false);
+  const [paneView, setPaneView] = useState<"both" | "left" | "right">("both");
   const [queueFilter, setQueueFilter] = useState<"all" | "active" | "done">("all");
   const [mobilePane, setMobilePane] = useState<"left" | "right">("left");
 
@@ -1867,15 +2131,25 @@ export function DualPaneFileTransfer({
   };
 
   // Preview handler
-  const closePreview = () => {
+  const closePreview = useCallback(() => {
+    setPreviewZoomed(false);
     setPreview((cur) => {
       if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
       return null;
     });
-  };
+  }, []);
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closePreview();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [preview, closePreview]);
   const openPreview = async (adapter: FsAdapter, entry: FsEntry) => {
     const kind = detectPreviewKind(entry.name);
     if (!kind) return;
+    setPreviewZoomed(false);
     setPreview((cur) => {
       if (cur?.blobUrl) URL.revokeObjectURL(cur.blobUrl);
       return { adapter, entry, kind, loading: true };
@@ -2004,7 +2278,7 @@ export function DualPaneFileTransfer({
       </div>
 
       {/* Dual-Pane Workspace */}
-      <div className={`dp2-panes show-${mobilePane}`}>
+      <div className={`dp2-panes show-${mobilePane} view-${paneView}`}>
         <PaneView
           side="left"
           endpoints={endpoints}
@@ -2044,6 +2318,48 @@ export function DualPaneFileTransfer({
           canSend={!!leftState.adapter && !!rightState.adapter && !!rightState.cwd}
           refreshTick={leftState.tick}
         />
+
+        <div className="dp2-split-rail" role="group" aria-label={t("dp.viewBoth")}>
+          <button
+            type="button"
+            className={`dp2-split-btn ${paneView === "right" ? "active" : ""}`}
+            title={t("dp.viewRightOnly")}
+            aria-label={t("dp.viewRightOnly")}
+            aria-pressed={paneView === "right"}
+            onClick={() => setPaneView(paneView === "right" ? "both" : "right")}
+          >
+            <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 5v14" />
+              <path d="m17 7-5 5 5 5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`dp2-split-btn ${paneView === "both" ? "active" : ""}`}
+            title={t("dp.viewBoth")}
+            aria-label={t("dp.viewBoth")}
+            aria-pressed={paneView === "both"}
+            onClick={() => setPaneView("both")}
+          >
+            <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d="M12 5v14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`dp2-split-btn ${paneView === "left" ? "active" : ""}`}
+            title={t("dp.viewLeftOnly")}
+            aria-label={t("dp.viewLeftOnly")}
+            aria-pressed={paneView === "left"}
+            onClick={() => setPaneView(paneView === "left" ? "both" : "left")}
+          >
+            <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m7 7 5 5-5 5" />
+              <path d="M19 5v14" />
+            </svg>
+          </button>
+        </div>
 
         <PaneView
           side="right"
@@ -2365,21 +2681,46 @@ export function DualPaneFileTransfer({
         </div>
       </section>
 
-      {/* Inline File Preview Modal */}
-      {preview && (
+      {/* Inline File Preview Modal (Portaled to document.body & viewport-bounded) */}
+      {preview && createPortal(
         <div
           className="modal-backdrop"
-          style={{ zIndex: 1300 }}
+          style={{ zIndex: 1400 }}
           onPointerDown={(e) => e.target === e.currentTarget && closePreview()}
         >
-          <div className="modal fx-preview-modal">
+          <div className="modal fx-preview-modal" role="dialog" aria-modal="true" aria-label={preview.entry.name}>
             <div className="fx-head">
-              <strong className="ellipsis">{preview.entry.name}</strong>
-              <button type="button" className="icon-btn" onClick={closePreview}>
-                <IconClose size={15} />
-              </button>
+              <div className="fx-preview-title-wrap">
+                <strong className="ellipsis" title={preview.entry.path}>{preview.entry.name}</strong>
+                {!preview.entry.isDir && preview.entry.size > 0 && (
+                  <span className="fx-preview-meta mono">{fmtBytes(preview.entry.size)}</span>
+                )}
+              </div>
+              <div className="fx-head-actions">
+                {!preview.loading && !preview.error && preview.kind === "image" && preview.blobUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setPreviewZoomed((z) => !z)}
+                  >
+                    {t(previewZoomed ? "dp.previewZoomReset" : "dp.previewZoomIn")}
+                  </button>
+                )}
+                {preview.adapter.id === "local" && api.kind === "desktop" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void invoke("scandrop_open_file", { path: preview.entry.path })}
+                  >
+                    <IconExternal size={12} /> {t("dp.ctxOpen")}
+                  </button>
+                )}
+                <button type="button" className="icon-btn" onClick={closePreview} aria-label={t("common.close")}>
+                  <IconClose size={15} />
+                </button>
+              </div>
             </div>
-            <div className="fx-preview-body">
+            <div className={`fx-preview-body ${previewZoomed ? "zoomed" : ""}`}>
               {preview.loading && <div className="muted small">{t("sd.loading")}</div>}
               {preview.error && <div className="wd-status err">{preview.error}</div>}
               {!preview.loading && !preview.error && preview.kind === "text" && (
@@ -2398,20 +2739,27 @@ export function DualPaneFileTransfer({
                 </>
               )}
               {!preview.loading && !preview.error && preview.kind === "image" && preview.blobUrl && (
-                <img className="fx-preview-img" src={preview.blobUrl} alt={preview.entry.name} />
+                <img
+                  className={`fx-preview-img ${previewZoomed ? "zoomed" : ""}`}
+                  src={preview.blobUrl}
+                  alt={preview.entry.name}
+                  title={t(previewZoomed ? "dp.previewZoomReset" : "dp.previewZoomIn")}
+                  onClick={() => setPreviewZoomed((z) => !z)}
+                />
               )}
               {!preview.loading && !preview.error && preview.kind === "pdf" && preview.blobUrl && (
                 <iframe className="fx-preview-pdf" src={preview.blobUrl} title={preview.entry.name} />
               )}
               {!preview.loading && !preview.error && preview.kind === "audio" && preview.blobUrl && (
-                <audio controls src={preview.blobUrl} style={{ width: "100%" }} />
+                <audio controls src={preview.blobUrl} style={{ width: "100%", maxWidth: 520 }} />
               )}
               {!preview.loading && !preview.error && preview.kind === "video" && preview.blobUrl && (
-                <video controls src={preview.blobUrl} style={{ maxWidth: "100%", maxHeight: "70vh" }} />
+                <video controls src={preview.blobUrl} style={{ maxWidth: "100%", maxHeight: "calc(100vh - 152px)", borderRadius: 8 }} />
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {terminalTarget && (

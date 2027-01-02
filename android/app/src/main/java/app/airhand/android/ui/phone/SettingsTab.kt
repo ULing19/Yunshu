@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -246,15 +247,19 @@ fun SettingsTab(
         val err = onScannedInvite(inv)
         if (err != null) scope.launch { snackbar.showSnackbar(err) }
     }
-    BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category, webdavExpanded, syncScope) {
-        if (category == SettingsCategory.TRANSFER_SYNC && accountMode && account.loggedIn) {
+    val phoneLandscape = isPhoneLandscape()
+    val isWideSettings = isTabletLayout() || phoneLandscape
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    BackHandler(enabled = !isWideSettings && category != null) { category = null }
+    LaunchedEffect(category, isWideSettings, webdavExpanded, syncScope) {
+        val activeCat = category ?: if (isWideSettings) SettingsCategory.CONNECTION else null
+        if (activeCat == SettingsCategory.TRANSFER_SYNC && accountMode && account.loggedIn) {
             sessionsBusy = true
             withContext(Dispatchers.IO) { app.account.listSessions() }
                 .onSuccess { loggedSessions = it }
             sessionsBusy = false
         }
-        if (category == SettingsCategory.TRANSFER_SYNC && (accountMode || (webdavExpanded && s.webdavUrl.isNotBlank())) && webdavProfiles.isEmpty()) {
+        if (activeCat == SettingsCategory.TRANSFER_SYNC && (accountMode || (webdavExpanded && s.webdavUrl.isNotBlank())) && webdavProfiles.isEmpty()) {
             withContext(Dispatchers.IO) {
                 WebDavSync.ensureProfileId(app)
                 WebDavSync.testConnection(app.settings.value)
@@ -265,264 +270,56 @@ fun SettingsTab(
         }
     }
 
-    AnimatedContent(
-        targetState = category,
-        transitionSpec = {
-            val enteringDetail = targetState != null
-            if (enteringDetail) {
-                (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 6 } +
-                    fadeIn(tween(240, easing = FastOutSlowInEasing)))
-                    .togetherWith(
-                        scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.96f) +
-                            slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 14 } +
-                            fadeOut(tween(160, easing = FastOutSlowInEasing)),
-                    )
-            } else {
-                (scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.96f) +
-                    slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 14 } +
-                    fadeIn(tween(240, easing = FastOutSlowInEasing)))
-                    .togetherWith(
-                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 6 } +
-                            fadeOut(tween(160, easing = FastOutSlowInEasing)),
-                    )
-            }
-        },
-        modifier = modifier.fillMaxSize(),
-        label = "settingsCategoryTransition",
-    ) { current ->
-    val pageScroll = rememberScrollState()
-    val phoneLandscape = isPhoneLandscape()
-    val isWideSettings = isTabletLayout() || phoneLandscape
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val settingsMaxWidth = if (isWideSettings) 880.dp else ContentMaxWidth
-    Box(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(pageScroll),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-    Column(
-        Modifier
-            .widthIn(max = settingsMaxWidth)
-            .fillMaxWidth()
-            .padding(bottom = 28.dp),
-    ) {
-        if (current == null) {
-            PageHeader(
-                title = stringResource(R.string.tab_settings),
-                maxWidth = settingsMaxWidth,
-                actions = { ServerPill(server) },
-            )
-            // UU 远程「我的」顶部个人账号与设备概览卡片
-            val isDark = LocalAirhandDark.current
-            Surface(
-                onClick = { category = if (accountMode) SettingsCategory.TRANSFER_SYNC else SettingsCategory.CONNECTION },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.24f),
-                ),
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        )
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Brand.gradient),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (accountMode && account.loggedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(23.dp),
-                        )
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            if (accountMode && account.phone.isNotBlank()) {
-                                AccountManager.maskPhone(account.phone)
-                            } else {
-                                app.settings.deviceName()
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "${app.settings.deviceName()} · ${stringResource(R.string.clear_devices_desc, devices.size)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (accountMode && account.loggedIn) {
-                        if (screenWidthDp < 440) {
-                            Surface(
-                                onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Outlined.QrCodeScanner,
-                                        contentDescription = stringResource(R.string.qr_scan),
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                            }
-                        } else {
-                            FilledTonalButton(
-                                onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(36.dp),
-                            ) {
-                                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    stringResource(R.string.qr_scan),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            val onText = stringResource(R.string.on)
-            val offText = stringResource(R.string.off)
-            val keyboardLabel = when {
-                !s.autoShowKeyboard -> offText
-                s.autoUseVirtualKeyboard -> stringResource(R.string.vi_keyboard)
-                s.textEntry == TextEntry.COMPOSE -> stringResource(R.string.vi_compose_input)
-                else -> stringResource(R.string.vi_direct_input)
-            }
-            val addressesLocked = BuildConfig.LOCK_SERVERS
-            val connSummary = if (addressesLocked) {
-                "${app.settings.deviceName()} · ${Messages.server(ctx, server)}"
-            } else {
-                "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}"
-            }
-            val displaySummary = "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}"
-            val inputSummary = "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel"
-            val syncSummary = if (accountMode) {
-                buildList {
-                    if (account.phone.isNotBlank()) add(AccountManager.maskPhone(account.phone))
-                    add(stringResource(R.string.account_sync_title))
-                }.joinToString(" · ")
-            } else {
-                buildList {
-                    if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
-                    if (s.webdavUrl.isNotBlank()) add("WebDAV")
-                    if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
-                }.joinToString(" · ")
-            }
+    val onText = stringResource(R.string.on)
+    val offText = stringResource(R.string.off)
+    val keyboardLabel = when {
+        !s.autoShowKeyboard -> offText
+        s.autoUseVirtualKeyboard -> stringResource(R.string.vi_keyboard)
+        s.textEntry == TextEntry.COMPOSE -> stringResource(R.string.vi_compose_input)
+        else -> stringResource(R.string.vi_direct_input)
+    }
+    val addressesLocked = BuildConfig.LOCK_SERVERS
+    val connSummary = if (addressesLocked) {
+        "${app.settings.deviceName()} · ${Messages.server(ctx, server)}"
+    } else {
+        "${s.server.ifBlank { "—" }} · ${Messages.server(ctx, server)}"
+    }
+    val displaySummary = "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}"
+    val inputSummary = "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel"
+    val syncSummary = if (accountMode) {
+        buildList {
+            if (account.phone.isNotBlank()) add(AccountManager.maskPhone(account.phone))
+            add(stringResource(R.string.account_sync_title))
+        }.joinToString(" · ")
+    } else {
+        buildList {
+            if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
+            if (s.webdavUrl.isNotBlank()) add("WebDAV")
+            if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
+        }.joinToString(" · ")
+    }
+    val aboutSummary = if (app.updater.enabled && update is UpdateState.Available) {
+        Messages.update(ctx, update)
+    } else if (crashes.count > 0) {
+        "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
+    } else {
+        "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
+    }
 
-            // 2×2 柔和云雾 Bento 宫格分类卡片，避免单调长竖排
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsBentoTile(
-                        icon = Icons.Outlined.Dns,
-                        title = stringResource(R.string.cat_connection),
-                        summary = connSummary,
-                        accent = Brand.c2,
-                        modifier = Modifier.weight(1f),
-                    ) { category = SettingsCategory.CONNECTION }
-                    SettingsBentoTile(
-                        icon = Icons.Outlined.HighQuality,
-                        title = stringResource(R.string.cat_display_audio),
-                        summary = displaySummary,
-                        accent = Brand.c3,
-                        modifier = Modifier.weight(1f),
-                    ) { category = SettingsCategory.DISPLAY_AUDIO }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsBentoTile(
-                        icon = Icons.Outlined.Mouse,
-                        title = stringResource(R.string.cat_input_keys),
-                        summary = inputSummary,
-                        accent = Color(0xFF00B88C),
-                        modifier = Modifier.weight(1f),
-                    ) { category = SettingsCategory.INPUT }
-                    SettingsBentoTile(
-                        icon = Icons.Outlined.CloudSync,
-                        title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
-                        summary = syncSummary,
-                        accent = Color(0xFF7C5CFF),
-                        modifier = Modifier.weight(1f),
-                    ) { category = SettingsCategory.TRANSFER_SYNC }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            CategoryRow(
-                Icons.Outlined.Info,
-                stringResource(R.string.cat_about_data),
-                if (app.updater.enabled && update is UpdateState.Available) {
-                    Messages.update(ctx, update)
-                } else if (crashes.count > 0) {
-                    "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
-                } else {
-                    "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
-                },
-                accent = Color(0xFFD98A2B),
-            ) { category = SettingsCategory.ABOUT }
-        } else {
-            val title = stringResource(
-                when (current) {
-                    SettingsCategory.CONNECTION -> R.string.cat_connection
-                    SettingsCategory.DISPLAY_AUDIO -> R.string.cat_display_audio
-                    SettingsCategory.INPUT -> R.string.cat_input_keys
-                    SettingsCategory.TRANSFER_SYNC -> if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync
-                    SettingsCategory.ABOUT -> R.string.cat_about_data
-                },
-            )
-            Row(
-                Modifier.padding(start = 8.dp, top = 12.dp, end = 20.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { category = null }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
-                }
-                Text(title, style = MaterialTheme.typography.titleLarge)
-            }
+    val detailTitle: @Composable (SettingsCategory) -> String = { cat ->
+        stringResource(
+            when (cat) {
+                SettingsCategory.CONNECTION -> R.string.cat_connection
+                SettingsCategory.DISPLAY_AUDIO -> R.string.cat_display_audio
+                SettingsCategory.INPUT -> R.string.cat_input_keys
+                SettingsCategory.TRANSFER_SYNC -> if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync
+                SettingsCategory.ABOUT -> R.string.cat_about_data
+            },
+        )
+    }
 
-            when (current) {
+    val renderDetail: @Composable (SettingsCategory) -> Unit = { current ->
+        when (current) {
                 SettingsCategory.DISPLAY_AUDIO -> {
                     SectionTitle(stringResource(R.string.cat_video))
                     SettingsGroupCard {
@@ -1539,10 +1336,356 @@ fun SettingsTab(
                     }
                 }
             }
-        }
         Spacer(Modifier.height(8.dp))
-    }
-    }
+    } // end renderDetail
+
+    if (isWideSettings) {
+        val activeCategory = category ?: SettingsCategory.CONNECTION
+        val railScroll = rememberScrollState()
+        val detailScroll = rememberScrollState(0)
+        LaunchedEffect(activeCategory) { detailScroll.scrollTo(0) }
+        val isDark = LocalAirhandDark.current
+        Row(modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .width(268.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .verticalScroll(railScroll)
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        stringResource(R.string.tab_settings),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    ServerPill(server)
+                }
+                Surface(
+                    onClick = { category = if (accountMode) SettingsCategory.TRANSFER_SYNC else SettingsCategory.CONNECTION },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 11.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Brand.gradient),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (accountMode && account.loggedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                if (accountMode && account.phone.isNotBlank()) AccountManager.maskPhone(account.phone) else app.settings.deviceName(),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                app.settings.deviceName(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (accountMode && account.loggedIn) {
+                            IconButton(
+                                onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan), modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                SettingsRailItem(
+                    icon = Icons.Outlined.Dns,
+                    title = stringResource(R.string.cat_connection),
+                    summary = connSummary,
+                    selected = activeCategory == SettingsCategory.CONNECTION,
+                    accent = Brand.c2,
+                ) { category = SettingsCategory.CONNECTION }
+                SettingsRailItem(
+                    icon = Icons.Outlined.HighQuality,
+                    title = stringResource(R.string.cat_display_audio),
+                    summary = displaySummary,
+                    selected = activeCategory == SettingsCategory.DISPLAY_AUDIO,
+                    accent = Brand.c3,
+                ) { category = SettingsCategory.DISPLAY_AUDIO }
+                SettingsRailItem(
+                    icon = Icons.Outlined.Mouse,
+                    title = stringResource(R.string.cat_input_keys),
+                    summary = inputSummary,
+                    selected = activeCategory == SettingsCategory.INPUT,
+                    accent = Color(0xFF00B88C),
+                ) { category = SettingsCategory.INPUT }
+                SettingsRailItem(
+                    icon = Icons.Outlined.CloudSync,
+                    title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
+                    summary = syncSummary,
+                    selected = activeCategory == SettingsCategory.TRANSFER_SYNC,
+                    accent = Color(0xFF7C5CFF),
+                ) { category = SettingsCategory.TRANSFER_SYNC }
+                SettingsRailItem(
+                    icon = Icons.Outlined.Info,
+                    title = stringResource(R.string.cat_about_data),
+                    summary = aboutSummary,
+                    selected = activeCategory == SettingsCategory.ABOUT,
+                    accent = Color(0xFFD98A2B),
+                ) { category = SettingsCategory.ABOUT }
+            }
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(detailScroll),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .padding(top = 14.dp, bottom = 36.dp),
+                ) {
+                    Text(
+                        detailTitle(activeCategory),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    )
+                    HorizontalDivider(
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    )
+                    renderDetail(activeCategory)
+                }
+            }
+        }
+    } else {
+        AnimatedContent(
+            targetState = category,
+            transitionSpec = {
+                val enteringDetail = targetState != null
+                if (enteringDetail) {
+                    (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 6 } +
+                        fadeIn(tween(240, easing = FastOutSlowInEasing)))
+                        .togetherWith(
+                            scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.96f) +
+                                slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 14 } +
+                                fadeOut(tween(160, easing = FastOutSlowInEasing)),
+                        )
+                } else {
+                    (scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.96f) +
+                        slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 14 } +
+                        fadeIn(tween(240, easing = FastOutSlowInEasing)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 6 } +
+                                fadeOut(tween(160, easing = FastOutSlowInEasing)),
+                        )
+                }
+            },
+            modifier = modifier.fillMaxSize(),
+            label = "settingsCategoryTransition",
+        ) { current ->
+            val pageScroll = rememberScrollState()
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(pageScroll),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(max = ContentMaxWidth)
+                        .fillMaxWidth()
+                        .padding(bottom = 28.dp),
+                ) {
+                    if (current == null) {
+                        PageHeader(
+                            title = stringResource(R.string.tab_settings),
+                            maxWidth = ContentMaxWidth,
+                            actions = { ServerPill(server) },
+                        )
+                        val isDark = LocalAirhandDark.current
+                        Surface(
+                            onClick = { category = if (accountMode) SettingsCategory.TRANSFER_SYNC else SettingsCategory.CONNECTION },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shadowElevation = 0.dp,
+                            border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Brand.gradient),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (accountMode && account.loggedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        if (accountMode && account.phone.isNotBlank()) AccountManager.maskPhone(account.phone) else app.settings.deviceName(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${app.settings.deviceName()} · ${stringResource(R.string.clear_devices_desc, devices.size)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (accountMode && account.loggedIn) {
+                                    if (screenWidthDp < 440) {
+                                        Surface(
+                                            onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Outlined.QrCodeScanner,
+                                                    contentDescription = stringResource(R.string.qr_scan),
+                                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(34.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                stringResource(R.string.qr_scan),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsBentoTile(
+                                    icon = Icons.Outlined.Dns,
+                                    title = stringResource(R.string.cat_connection),
+                                    summary = connSummary,
+                                    accent = Brand.c2,
+                                    modifier = Modifier.weight(1f),
+                                ) { category = SettingsCategory.CONNECTION }
+                                SettingsBentoTile(
+                                    icon = Icons.Outlined.HighQuality,
+                                    title = stringResource(R.string.cat_display_audio),
+                                    summary = displaySummary,
+                                    accent = Brand.c3,
+                                    modifier = Modifier.weight(1f),
+                                ) { category = SettingsCategory.DISPLAY_AUDIO }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SettingsBentoTile(
+                                    icon = Icons.Outlined.Mouse,
+                                    title = stringResource(R.string.cat_input_keys),
+                                    summary = inputSummary,
+                                    accent = Color(0xFF00B88C),
+                                    modifier = Modifier.weight(1f),
+                                ) { category = SettingsCategory.INPUT }
+                                SettingsBentoTile(
+                                    icon = Icons.Outlined.CloudSync,
+                                    title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
+                                    summary = syncSummary,
+                                    accent = Color(0xFF7C5CFF),
+                                    modifier = Modifier.weight(1f),
+                                ) { category = SettingsCategory.TRANSFER_SYNC }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        CategoryRow(
+                            Icons.Outlined.Info,
+                            stringResource(R.string.cat_about_data),
+                            aboutSummary,
+                            accent = Color(0xFFD98A2B),
+                        ) { category = SettingsCategory.ABOUT }
+                    } else {
+                        Row(
+                            Modifier.padding(start = 8.dp, top = 12.dp, end = 20.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { category = null }) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                            }
+                            Text(detailTitle(current), style = MaterialTheme.typography.titleLarge)
+                        }
+                        renderDetail(current)
+                    }
+                }
+            }
+        }
     }
 
     when (dialog) {
@@ -2330,6 +2473,58 @@ fun validServer(v: String): Boolean {
 }
 
 @Composable
+private fun SettingsRailItem(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) accent.copy(alpha = 0.2f) else accent.copy(alpha = 0.11f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = if (selected) MaterialTheme.colorScheme.primary else accent, modifier = Modifier.size(17.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsBentoTile(
     icon: ImageVector,
     title: String,
@@ -2339,13 +2534,14 @@ private fun SettingsBentoTile(
     onClick: () -> Unit,
 ) {
     val compactHeight = isPhoneLandscape()
+    val isDark = LocalAirhandDark.current
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = if (compactHeight) 92.dp else 110.dp),
-        shape = RoundedCornerShape(20.dp),
+        modifier = modifier.heightIn(min = if (compactHeight) 88.dp else 104.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = if (MaterialTheme.colorScheme.background.red < 0.5f) 0.dp else 1.dp,
-        border = cardBorder(alpha = 0.34f),
+        shadowElevation = 0.dp,
+        border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
     ) {
         Column(
             Modifier
@@ -2390,15 +2586,16 @@ private fun CategoryRow(
     accent: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
 ) {
-    val badgeShape = RoundedCornerShape(12.dp)
+    val badgeShape = RoundedCornerShape(10.dp)
+    val isDark = LocalAirhandDark.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = if (MaterialTheme.colorScheme.background.red < 0.5f) 0.dp else 1.dp,
-        border = cardBorder(alpha = 0.32f),
+        shadowElevation = 0.dp,
+        border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
     ) {
         ListItem(
             headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },

@@ -1,0 +1,850 @@
+/* Yunshu v0.12.6 — Unified Design System (UU Remote × Linear / shadcn-ui / Apple HIG)
+ * Imported after styles.css to establish grounded 2-tier surfaces, hairline borders,
+ * disciplined 8px spacing, unified radii, Master-Detail Settings, collapsible sidebar,
+ * dual-pane split rail, Explorer-style context menu, and viewport-bounded previews.
+ */
+
+/* ───────── 1. Core Design Tokens ───────── */
+:root {
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  --r-ctrl: 8px;
+  --r-card: 12px;
+  --r-panel: 14px;
+
+  /* Dark palette: crisp obsidian canvas + grounded slate cards + UU cyan-teal accent */
+  --bg: #0b0e14;
+  --surface-sidebar: #0e1219;
+  --surface-card: #131820;
+  --surface-subtabs: #10151d;
+  --surface-code: #19202b;
+  --well: #19202b;
+  --pop: rgba(19, 24, 32, 0.98);
+  --surface-modal: linear-gradient(180deg, #171d27 0%, #121720 100%);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.13);
+  --edge: rgba(255, 255, 255, 0.08);
+  --edge-2: rgba(255, 255, 255, 0.13);
+  --hover: rgba(255, 255, 255, 0.048);
+  --hover-2: rgba(255, 255, 255, 0.085);
+  --shadow-soft: none;
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow: 0 18px 46px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.32);
+  --accent: #00dfc4;
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f7fa;
+  --surface-sidebar: #fafcfe;
+  --surface-card: #ffffff;
+  --surface-subtabs: #e9eef4;
+  --surface-code: #f0f4f8;
+  --well: #edf2f7;
+  --pop: rgba(255, 255, 255, 0.98);
+  --surface-modal: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  --line: rgba(15, 23, 42, 0.085);
+  --line-2: rgba(15, 23, 42, 0.14);
+  --edge: rgba(15, 23, 42, 0.085);
+  --edge-2: rgba(15, 23, 42, 0.14);
+  --hover: rgba(15, 23, 42, 0.04);
+  --hover-2: rgba(15, 23, 42, 0.075);
+  --shadow-soft: none;
+  --shadow-pop: 0 12px 30px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow: 0 16px 42px rgba(15, 23, 42, 0.14), 0 2px 10px rgba(15, 23, 42, 0.06);
+  --accent: #009e8c;
+}
+
+/* ───────── 2. App Shell & Collapsible Left Sidebar ───────── */
+.ws-stage {
+  background: var(--bg);
+}
+
+.ws-sidebar {
+  width: 200px;
+  padding: 12px 10px;
+  gap: 8px;
+  background: var(--surface-sidebar);
+  border-right: 1px solid var(--line);
+  transition: width 0.18s var(--ease-out), padding 0.18s var(--ease-out);
+  overflow-x: hidden;
+}
+
+.ws-brand {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 4px 12px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-brand-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-sidebar-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ws-sb-tool-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  transition: background 0.14s var(--ease-out), color 0.14s var(--ease-out);
+}
+.ws-sb-tool-btn:hover {
+  background: var(--hover-2);
+  color: var(--text);
+}
+
+.ws-sidebar-restore-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 9px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+  transition: border-color 0.14s var(--ease-out), color 0.14s var(--ease-out), background 0.14s var(--ease-out);
+}
+.ws-sidebar-restore-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-card));
+}
+
+.ws-nav-item {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--r-ctrl);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ws-nav-item.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ws-nav-item.active::before {
+  height: 16px;
+  width: 3px;
+}
+
+.ws-status-card {
+  padding: 8px 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+}
+.ws-status-card:hover {
+  border-color: var(--line-2);
+  background: var(--hover);
+}
+
+/* Compact icon-only sidebar mode (desktop) */
+.ws-shell.sidebar-compact .ws-sidebar {
+  width: 60px;
+  padding: 12px 8px;
+  align-items: center;
+}
+.ws-shell.sidebar-compact .ws-brand {
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 10px;
+  width: 100%;
+}
+.ws-shell.sidebar-compact .ws-brand-meta,
+.ws-shell.sidebar-compact .ws-nav-label,
+.ws-shell.sidebar-compact .ws-nav-count,
+.ws-shell.sidebar-compact .ws-status-text {
+  display: none;
+}
+.ws-shell.sidebar-compact .ws-sidebar-tools {
+  gap: 0;
+}
+.ws-shell.sidebar-compact .ws-nav-group {
+  width: 100%;
+  align-items: center;
+}
+.ws-shell.sidebar-compact .ws-nav-item {
+  width: 40px;
+  height: 38px;
+  padding: 0;
+  justify-content: center;
+}
+.ws-shell.sidebar-compact .ws-sidebar-foot {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+.ws-shell.sidebar-compact .ws-status-card {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* Hidden sidebar mode (desktop) */
+.ws-shell.sidebar-hidden .ws-sidebar {
+  display: none;
+}
+
+/* Page header & segmented subtabs */
+.ws-page {
+  padding: 14px 18px 16px;
+}
+.ws-page-head {
+  min-height: 36px;
+  gap: 10px;
+}
+.ws-page-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ws-page-head-text h1 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.ws-subtabs {
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--surface-subtabs);
+  border: 1px solid var(--line);
+}
+.ws-subtab {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+.ws-subtab.active {
+  background: var(--surface-card);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  border: 1px solid var(--line);
+}
+
+/* ───────── 3. Controls & Overlays ───────── */
+.btn {
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  height: 34px;
+  padding: 0 14px;
+  font-weight: 550;
+}
+.btn:hover:not(:disabled) {
+  background: var(--hover-2);
+  border-color: var(--line-2);
+}
+.btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--r-ctrl);
+}
+.btn-primary {
+  border-color: transparent;
+  background: var(--brand);
+  box-shadow: 0 1px 3px rgba(0, 166, 147, 0.24);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--brand);
+  filter: brightness(1.05);
+  border-color: transparent;
+}
+.btn-tonal {
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.btn-danger-soft {
+  border-color: color-mix(in srgb, var(--bad) 26%, transparent);
+}
+
+.sp-input {
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+}
+.sp-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.segmented {
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+
+.modal,
+.cmd-palette {
+  border-radius: var(--r-panel);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow);
+}
+
+/* ───────── 4. Master-Detail Settings (Linear / macOS System Settings / UU Remote) ───────── */
+.ds-settings-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ds-settings-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ds-settings-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ds-settings-rail-head h1 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.ds-settings-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  color: var(--text-3);
+  transition: border-color 0.14s var(--ease-out), box-shadow 0.14s var(--ease-out);
+}
+.ds-settings-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.ds-settings-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.ds-search-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.ds-search-clear:hover {
+  background: var(--hover-2);
+  color: var(--text);
+}
+
+.ds-nav-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ds-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: var(--r-ctrl);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  text-align: left;
+  transition: background 0.14s var(--ease-out), color 0.14s var(--ease-out);
+}
+.ds-nav-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ds-nav-btn.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ds-rail-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  text-align: left;
+  transition: border-color 0.14s var(--ease-out), background 0.14s var(--ease-out);
+}
+.ds-rail-account:hover {
+  border-color: var(--line-2);
+  background: var(--hover);
+}
+.ds-rail-account-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+.ds-rail-account-meta strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ds-rail-account-meta span {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.ds-settings-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ds-settings-content {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ds-settings-pane-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.ds-settings-pane-head h2 {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+.ds-settings-pane-head p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+/* Desktop full-bleed Master-Detail split */
+@media (min-width: 861px) {
+  .ws-page:has(.ds-settings-shell) {
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+  }
+  .ws-page-inner:has(.ds-settings-shell) {
+    height: 100%;
+    min-height: 0;
+    gap: 0;
+  }
+  .ds-settings-shell {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    gap: 0;
+    height: 100%;
+    min-height: 0;
+    flex: 1;
+  }
+  .ds-settings-rail {
+    background: var(--surface-sidebar);
+    border-right: 1px solid var(--line);
+    padding: 18px 12px 14px;
+    overflow-y: auto;
+    height: 100%;
+  }
+  .ds-nav-list {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+  .ds-nav-btn {
+    width: 100%;
+  }
+  .ds-rail-account {
+    margin-top: auto;
+  }
+  .ds-settings-main {
+    overflow-y: auto;
+    height: 100%;
+    padding: 24px 32px 48px;
+  }
+}
+
+/* Grounded Settings Cards & Rows (zero floating shadows, strict hairline dividers) */
+.ds-settings-content .st-col-split,
+.st-settings-wrap .st-col-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.st-stack {
+  gap: 18px;
+}
+
+.st-section {
+  gap: 8px;
+}
+
+.st-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.015em;
+  padding: 0 2px;
+}
+
+.st-card {
+  border-radius: var(--r-card);
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+.st-row {
+  min-height: 50px;
+  padding: 11px 16px;
+  gap: 16px;
+}
+label.st-row:hover {
+  background: var(--hover);
+}
+.st-row-title {
+  font-size: 13.5px;
+  font-weight: 550;
+}
+.st-row-hint {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.st-scenario-grid {
+  gap: 10px;
+}
+.st-scenario-pill {
+  border-radius: 11px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: none;
+}
+.st-scenario-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: color-mix(in srgb, var(--accent) 3%, var(--surface-card));
+}
+.st-scenario-pill.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-card));
+}
+
+/* ───────── 5. Whole-App Grounded Polish (Devices / Remote / Drop) ───────── */
+.uu-this-pc-strip {
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-card);
+  box-shadow: none;
+  padding: 11px 15px;
+}
+
+.device-card,
+.ssh-bento-card,
+.recent-device {
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: none;
+}
+.device-card:hover,
+.ssh-bento-card:hover,
+.recent-device:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.dp2-quick-status-bar,
+.dp2-quick-card,
+.dp2-quick-history,
+.dp2-pane,
+.dp2-queue {
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: none;
+}
+.dp2-quick-dropzone {
+  border-radius: var(--r-panel);
+}
+
+/* ───────── 6. Dual-Pane Center Split Rail (Hide Left / Both / Hide Right) ───────── */
+.dp2-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px minmax(0, 1fr);
+  gap: 6px;
+  align-items: stretch;
+  min-height: 280px;
+  flex: 1.45 1 320px;
+}
+
+.dp2-panes.view-left {
+  grid-template-columns: minmax(0, 1fr) 30px;
+}
+.dp2-panes.view-left [data-pane-side="right"] {
+  display: none;
+}
+
+.dp2-panes.view-right {
+  grid-template-columns: 30px minmax(0, 1fr);
+}
+.dp2-panes.view-right [data-pane-side="left"] {
+  display: none;
+}
+
+.dp2-split-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 2px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-sidebar);
+}
+
+.dp2-split-btn {
+  width: 22px;
+  height: 30px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  border: 1px solid transparent;
+  transition: background 0.14s var(--ease-out), color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
+}
+.dp2-split-btn:hover {
+  background: var(--hover-2);
+  color: var(--text);
+}
+.dp2-split-btn.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+@media (max-width: 820px) {
+  .dp2-panes,
+  .dp2-panes.view-left,
+  .dp2-panes.view-right {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dp2-split-rail {
+    display: none;
+  }
+}
+
+/* ───────── 7. Explorer-Style Right-Click Context Menu ───────── */
+.dp2-ctx-menu {
+  position: fixed;
+  z-index: 1500;
+  min-width: 204px;
+  max-width: 280px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--pop);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: pop 0.12s var(--ease-out);
+}
+
+.dp2-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text);
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.dp2-ctx-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+.dp2-ctx-item.danger {
+  color: var(--bad);
+}
+.dp2-ctx-item.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+  color: var(--bad);
+}
+.dp2-ctx-item svg {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.dp2-ctx-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp2-ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+/* ───────── 8. Viewport-Bounded File / Image / PDF / Text Preview Modal ───────── */
+.fx-preview-modal {
+  width: min(920px, calc(100vw - 40px));
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--r-panel);
+  background: var(--surface-card);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow);
+}
+
+.fx-preview-modal .fx-head {
+  flex-shrink: 0;
+  padding: 11px 14px 11px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-sidebar);
+}
+
+.fx-preview-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.fx-preview-meta {
+  font-size: 11.5px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.fx-preview-body {
+  flex: 1;
+  min-height: 220px;
+  max-height: calc(100vh - 110px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  background: var(--bg);
+}
+
+.fx-preview-body.zoomed {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.fx-preview-img {
+  max-width: 100%;
+  max-height: calc(100vh - 152px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  border-radius: 8px;
+  cursor: zoom-in;
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.18);
+}
+
+.fx-preview-img.zoomed {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.fx-preview-pdf {
+  width: 100%;
+  height: calc(100vh - 152px);
+  border: none;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.fx-preview-text {
+  width: 100%;
+  max-height: calc(100vh - 156px);
+  overflow: auto;
+  margin: 0;
+  padding: 14px 16px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  user-select: text;
+}
