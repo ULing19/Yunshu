@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.13"
+        default: "0.12.14"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"

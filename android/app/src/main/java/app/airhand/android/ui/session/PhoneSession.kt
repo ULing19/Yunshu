@@ -363,7 +363,7 @@ private fun PhoneSessionControls(
     }
     val effectiveOpacityPct = liveOpacityPct.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX)
     val effectiveOpacity = effectiveOpacityPct / 100f
-    val tabletRails = isTabletLayout() && settings.tabletSideRails
+    val tabletRails = settings.tabletSideRails
     var menuOnLeft by remember(session) { mutableStateOf(false) }
     val audioOn by session.audioOn.collectAsState()
     var confirmExit by remember { mutableStateOf(false) }
@@ -1414,7 +1414,7 @@ private fun PhoneSessionControls(
     } else if (menu && !tabletRails) {
         val isDark = LocalAirhandDark.current
         // Unified dark frosted opacity across rails, floating sheet, bottom sheet, and every submenu.
-        val panelAlpha = effectiveOpacity.coerceIn(0.25f, 0.96f)
+        val panelAlpha = effectiveOpacity.coerceIn(0.20f, 0.96f)
         val panelBg = if (isDark) {
             Color(0xFF14161B).copy(alpha = panelAlpha)
         } else {
@@ -2928,7 +2928,7 @@ private fun VideoCategoryPage(
         step = Settings.FLOAT_OPACITY_STEP,
         onLiveChange = onLiveOpacityChange,
     ) { v -> onUpdate { it.copy(floatingHandleOpacity = v) } }
-    if (isTabletLayout() && settings.tabletSideRails) {
+    if (settings.tabletSideRails) {
         ToggleRow(stringResource(R.string.floating_handle_auto_hide), stringResource(R.string.floating_handle_auto_hide_desc),
             settings.floatingHandleAutoHide) { v -> onUpdate { it.copy(floatingHandleAutoHide = v) } }
     } else {

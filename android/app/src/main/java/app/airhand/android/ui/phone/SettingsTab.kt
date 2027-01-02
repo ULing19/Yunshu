@@ -380,15 +380,13 @@ fun SettingsTab(
                             stringResource(R.string.floating_handle_opacity),
                             stringResource(R.string.percent, s.floatingHandleOpacity),
                         ) { dialog = "floatOpacity" }
-                        if (isTabletLayout()) {
-                            Toggle(
-                                Icons.Outlined.ViewSidebar,
-                                stringResource(R.string.tablet_side_rails),
-                                stringResource(R.string.tablet_side_rails_desc),
-                                s.tabletSideRails,
-                            ) { v -> app.updateSettings { it.copy(tabletSideRails = v) } }
-                        }
-                        if (!isTabletLayout() || !s.tabletSideRails) Item(
+                        Toggle(
+                            Icons.Outlined.ViewSidebar,
+                            stringResource(R.string.tablet_side_rails),
+                            stringResource(R.string.tablet_side_rails_desc),
+                            s.tabletSideRails,
+                        ) { v -> app.updateSettings { it.copy(tabletSideRails = v) } }
+                        if (!s.tabletSideRails) Item(
                             Icons.Outlined.Smartphone,
                             stringResource(R.string.session_menu_style),
                             stringResource(

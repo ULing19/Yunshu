@@ -18,6 +18,15 @@ class SettingsTest {
     }
 
     @Test
+    fun migratesLegacyDefaultOpacityToHigherTransparencyOnce() {
+        assertEquals(58, Settings.parse(JSONObject()).floatingHandleOpacity)
+        assertEquals(58, Settings.parse(JSONObject().put("floatingHandleOpacity", 85)).floatingHandleOpacity)
+        assertEquals(40, Settings.parse(JSONObject().put("floatingHandleOpacity", 40)).floatingHandleOpacity)
+        assertEquals(85, Settings.parse(Settings(floatingHandleOpacity = 85).toJson()).floatingHandleOpacity)
+        assertEquals(20, Settings.parse(JSONObject().put("floatingHandleOpacity", 5).put("sessionOpacityV2", true)).floatingHandleOpacity)
+    }
+
+    @Test
     fun remembersScreenMarginsAndMonitorScale() {
         for (margin in listOf(-1, 0, 4, 8)) {
             val saved = Settings(extraMarginPercent = margin, monitorScale = ScaleMode.FILL)

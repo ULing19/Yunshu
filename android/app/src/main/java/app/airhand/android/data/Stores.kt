@@ -242,8 +242,8 @@ data class Settings(
     /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
     val floatingHandleAutoHide: Boolean = true,
     val tabletSideRails: Boolean = true,
-    /** 远控悬浮球/悬浮条不透明度（百分比 25..100，默认 85） */
-    val floatingHandleOpacity: Int = 85,
+    /** 远控悬浮球/悬浮条与侧栏菜单不透明度（百分比 20..100，默认 58，贴近 UU 远程半透明磨砂观感） */
+    val floatingHandleOpacity: Int = 58,
     /** 远控菜单展开风格：底部抽屉（SHEET）或可上下滚动的磨砂悬浮面板（FLOATING） */
     val sessionMenuStyle: SessionMenuStyle = SessionMenuStyle.SHEET,
     /** 远控时切回桌面自动进入小窗（PiP）模式（手机与平板均支持） */
@@ -342,6 +342,7 @@ data class Settings(
         .put("floatingHandleAutoHide", floatingHandleAutoHide)
         .put("tabletSideRails", tabletSideRails)
         .put("floatingHandleOpacity", floatingHandleOpacity)
+        .put("sessionOpacityV2", true)
         .put("sessionMenuStyle", sessionMenuStyle.id)
         .put("tabletAutoPip", tabletAutoPip)
         .put("pipForceLandscape", pipForceLandscape)
@@ -373,7 +374,7 @@ data class Settings(
         const val TRACKPAD_SENS_MIN = 50
         const val TRACKPAD_SENS_MAX = 200
         const val TRACKPAD_SENS_STEP = 10
-        const val FLOAT_OPACITY_MIN = 25
+        const val FLOAT_OPACITY_MIN = 20
         const val FLOAT_OPACITY_MAX = 100
         const val FLOAT_OPACITY_STEP = 5
 
@@ -391,6 +392,12 @@ data class Settings(
                     remapsArr.optJSONObject(i)?.let { KeyRemapRule.parse(it) }
                 }
             }
+            val rawOpacity = o.optInt("floatingHandleOpacity", d.floatingHandleOpacity)
+            val migratedOpacity = if (!o.has("sessionOpacityV2") && rawOpacity == 85) {
+                d.floatingHandleOpacity
+            } else {
+                rawOpacity
+            }.coerceIn(FLOAT_OPACITY_MIN, FLOAT_OPACITY_MAX)
             return Settings(
                 server = if (BuildConfig.LOCK_SERVERS) d.server else o.optString("server", d.server).ifBlank { d.server },
                 fingerprint = if (BuildConfig.LOCK_SERVERS) d.fingerprint else o.optString("fingerprint", d.fingerprint),
@@ -452,8 +459,7 @@ data class Settings(
                 textEntry = TextEntry.of(o.optString("textEntry")),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
                 tabletSideRails = o.optBoolean("tabletSideRails", d.tabletSideRails),
-                floatingHandleOpacity = o.optInt("floatingHandleOpacity", d.floatingHandleOpacity)
-                    .coerceIn(FLOAT_OPACITY_MIN, FLOAT_OPACITY_MAX),
+                floatingHandleOpacity = migratedOpacity,
                 sessionMenuStyle = SessionMenuStyle.of(o.optStringOrNull("sessionMenuStyle")),
                 tabletAutoPip = o.optBoolean("tabletAutoPip", d.tabletAutoPip),
                 pipForceLandscape = o.optBoolean("pipForceLandscape", d.pipForceLandscape),

@@ -1387,8 +1387,8 @@
     <string name="dp_root_movies">Movies</string>
     <string name="dp_root_music">Music</string>
     <string name="dp_root_dcim">DCIM</string>
-    <string name="tablet_side_rails">Tablet sidebars</string>
-    <string name="tablet_side_rails_desc">A single draggable logo orb expands or collapses both sidebars together. Turn off to use the floating menu button.</string>
+    <string name="tablet_side_rails">Dual sidebars</string>
+    <string name="tablet_side_rails_desc">A draggable logo orb auto-docks translucently to the edge and opens both sidebars together while hiding itself.</string>
     <string name="tablet_remote_controls">Remote controls</string>
     <string name="tablet_tools">Tools</string>
     <string name="tablet_actions">Controls</string>

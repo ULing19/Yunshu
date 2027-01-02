@@ -1381,8 +1381,8 @@
     <string name="dp_root_movies">影片</string>
     <string name="dp_root_music">音乐</string>
     <string name="dp_root_dcim">相册</string>
-    <string name="tablet_side_rails">平板双侧工具栏</string>
-    <string name="tablet_side_rails_desc">收起后显示单个可拖动 Logo 悬浮球，点击可同时展开或收起左右双栏。关闭后使用经典悬浮球。</string>
+    <string name="tablet_side_rails">左右双侧工具栏</string>
+    <string name="tablet_side_rails_desc">收起后由可拖动并自动贴边半透明隐藏的 Logo 悬浮球展开左右侧栏；展开时悬浮球自动隐藏。</string>
     <string name="tablet_remote_controls">远控操作</string>
     <string name="tablet_tools">工具</string>
     <string name="tablet_actions">操作</string>
