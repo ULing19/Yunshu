@@ -209,8 +209,10 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QrScannerActivity
 import app.airhand.android.ui.ScanDropRoomDialog
+import app.airhand.android.ui.SessionOverlayTheme
 import app.airhand.android.ui.TunnelToolsDialog
 import app.airhand.android.ui.TunnelToolsInlinePanel
+import app.airhand.android.ui.sessionOverlayColor
 import app.airhand.android.ui.phone.TransferRecordCard
 import app.airhand.android.ui.phone.DesktopUnlockDialog
 import app.airhand.android.ui.phone.QualityDeck

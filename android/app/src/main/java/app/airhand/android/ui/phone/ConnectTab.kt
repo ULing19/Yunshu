@@ -2717,7 +2717,7 @@ private fun UuDeviceListRow(
 ) {
     val isDark = LocalAirhandDark.current
     val os = OsKind.of(d.hostOs)
-    val accent = osAccent(d.hostOs)
+    val accent = osAccent(d.hostOs, MaterialTheme.colorScheme.primary)
     val status = when {
         liveSession != null -> DevicePreviewManager.Status.ONLINE
         else -> preview?.status ?: DevicePreviewManager.Status.IDLE
@@ -2919,7 +2919,7 @@ private fun UuDeviceDetailScreen(
 ) {
     val ctx = LocalContext.current
     val isDark = LocalAirhandDark.current
-    val accent = osAccent(d.hostOs)
+    val accent = osAccent(d.hostOs, MaterialTheme.colorScheme.primary)
     val thumbBmp = if (showScreenshot) preview?.bitmap else null
     val status = when {
         liveSession != null -> DevicePreviewManager.Status.ONLINE
@@ -2999,7 +2999,7 @@ private fun UuDeviceDetailScreen(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.rename)) },
+                            text = { Text(stringResource(R.string.device_rename)) },
                             leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                             onClick = { overflowOpen = false; onRename() },
                         )
@@ -3223,7 +3223,7 @@ private fun UuDeviceDetailScreen(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.qr_share)) },
+                                    text = { Text(stringResource(R.string.qr_share_device)) },
                                     leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
                                     onClick = { moreToolOpen = false; onShareQr() },
                                 )
@@ -3250,7 +3250,7 @@ private fun UuDeviceDetailScreen(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.rename)) },
+                                    text = { Text(stringResource(R.string.device_rename)) },
                                     leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                                     onClick = { moreToolOpen = false; onRename() },
                                 )
@@ -3311,7 +3311,7 @@ private fun UuDeviceDetailScreen(
                             selected = false,
                             onClick = onShareQr,
                             leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp)) },
-                            label = { Text(stringResource(R.string.qr_share)) },
+                            label = { Text(stringResource(R.string.qr_share_device)) },
                         )
                         if (onUnlock != null) {
                             FilterChip(
