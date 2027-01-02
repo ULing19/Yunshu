@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.7"
+        default: "0.12.8"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.7' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.8' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,19 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.8 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 修复桌面端单设备首页遮挡、安卓横屏「最近连接」居中对齐与平板图标识别（Windows / macOS / Linux / Android / iOS）
+
+          - **彻底修复桌面端 UU 风格单设备 Hero 首页左侧预览框遮挡右侧操作面板问题**：
+            - 将 `.uu-hero-grid` 改为 `align-items: start` 与 `minmax(0, 1.25fr) minmax(300px, 1fr)`，为 `.uu-hero-preview` 与 `.uu-hero-panel` 补齐 `width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;` 并约束 SVG 比例，放宽容器至 `1160px`。
+          - **识别 vivo / OPPO / 小米 / 华为平板型号并精简侧栏版本号**：
+            - `DeviceArtwork.tsx` 的 `inferDeviceKind` 新增 `PA23xx–PA29xx`、`DPDxxxx`、`OPDxxxx`、`MatePad`、`XiaomiPad`、`RedmiPad` 等平板型号识别（如 `PA2573` 正确显示为平板插画）；侧栏版本号精简为 `v0.12.8` 避免截断。
+          - **对齐安卓端横屏与平板布局（对标实测安卓 UU 远程）**：
+            - 统一 `ConnectTab.kt` 协助页容器宽度（`connectMaxWidth = 860.dp`）与设备页容器宽度（`devicesMaxWidth = 1040.dp`），将「最近连接」、活跃会话卡、离线提示卡全部与页头和主卡片严丝合缝居中对齐；平板/横屏下 1–3 台最近设备改用均衡 `Row` 排版，不再挤在最左侧。
           CHANGES
           fi
           if [ "$v" = 0.12.7 ]; then

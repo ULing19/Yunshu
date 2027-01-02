@@ -232,8 +232,6 @@ export function DesktopWorkspace() {
     ? account.phone.replace(/^(\+86)(\d{3})\d{4}(\d{4})$/, "$1 $2****$3")
     : "";
 
-  const versionKey = web ? "menu.versionWeb" : api.frame ? "menu.versionBoth" : "menu.version";
-
   return (
     <div className={`ws-shell ${!IOS ? `sidebar-${sidebarMode}` : ""}`}>
       <aside className="ws-sidebar" aria-label={t("nav.sectionMain")}>
@@ -253,7 +251,7 @@ export function DesktopWorkspace() {
               <span>云枢</span>
               <span className="ws-brand-badge">P2P</span>
             </div>
-            <div className="ws-brand-ver" data-tauri-drag-region>{t(versionKey, { version: app?.version ?? "—" })}</div>
+            <div className="ws-brand-ver" data-tauri-drag-region>v{app?.version ?? "—"}</div>
           </div>
           {!IOS && (
             <div className="ws-sidebar-tools">

@@ -1027,7 +1027,7 @@ label.st-row:hover {
   flex-direction: column;
   gap: 16px;
   width: 100%;
-  max-width: 960px;
+  max-width: 1160px;
 }
 .uu-hero-top {
   display: flex;
@@ -1056,9 +1056,9 @@ label.st-row:hover {
 }
 .uu-hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
   gap: 16px;
-  align-items: stretch;
+  align-items: start;
 }
 @media (max-width: 860px) {
   .uu-hero-grid {
@@ -1067,6 +1067,10 @@ label.st-row:hover {
 }
 .uu-hero-preview {
   position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   aspect-ratio: 16 / 9;
   border-radius: var(--r-panel);
   border: 1px solid var(--line);
@@ -1075,6 +1079,12 @@ label.st-row:hover {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+.uu-hero-preview svg {
+  max-width: 68%;
+  max-height: 78%;
+  width: auto;
+  height: auto;
 }
 .uu-hero-preview img {
   width: 100%;
@@ -1098,6 +1108,8 @@ label.st-row:hover {
   backdrop-filter: blur(8px);
 }
 .uu-hero-panel {
+  min-width: 0;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 14px;

@@ -142,6 +142,7 @@ import app.airhand.android.core.Codec
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -309,22 +310,27 @@ fun ConnectTab(
     val isTablet = isTabletLayout()
     val phoneLandscape = isPhoneLandscape()
     val devicesMaxWidth = when {
-        isTablet -> 1360.dp
-        phoneLandscape -> 1080.dp
+        isTablet -> 1040.dp
+        phoneLandscape -> 960.dp
         else -> ContentMaxWidth
     }
-    val connectMaxWidth = if (isTablet || phoneLandscape) 920.dp else ContentMaxWidth
+    val connectMaxWidth = if (isTablet || phoneLandscape) 860.dp else ContentMaxWidth
     val effectiveContentWidthDp = (screenWidthDp - if (isTablet || phoneLandscape) 72 else 0)
         .coerceAtMost(devicesMaxWidth.value.toInt()) - 32
     val contentDp = effectiveContentWidthDp.coerceAtLeast(280)
+    val connectContentDp = (screenWidthDp - if (isTablet || phoneLandscape) 72 else 0)
+        .coerceAtMost(connectMaxWidth.value.toInt()) - 32
     val minCardDp = (300 * config.fontScale.coerceIn(1f, 1.35f)).toInt()
     val gridCols = when {
         isTablet -> ((contentDp + 14) / (minCardDp + 14)).coerceIn(2, 4)
         phoneLandscape -> 2
         else -> 1
     }
-    val recentCols = ((contentDp + 12) / 236).coerceIn(2, 5)
-    val recentWidth = if (isTablet) ((contentDp + 12) / recentCols - 12).dp else 214.dp
+    val recentWidth = if (isTablet || phoneLandscape) {
+        ((connectContentDp - 20) / 3).coerceIn(200, 272).dp
+    } else {
+        214.dp
+    }
 
     val previewTargets = remember(devicesOnly, devices) { if (devicesOnly) devices else devices.take(6) }
     val devicesKey = remember(previewTargets) { previewTargets.joinToString("|") { "${it.code}:${it.hostKey.orEmpty()}" } }
@@ -1304,13 +1310,14 @@ fun ConnectTab(
                     session = s,
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                     onDisconnect = { app.endSession(s) },
+                    maxWidth = connectMaxWidth,
                 )
             }
         }
 
         if (!devicesOnly && devices.isNotEmpty()) {
             item {
-                Column(Modifier.widthIn(max = devicesMaxWidth).fillMaxWidth()) {
+                Column(Modifier.widthIn(max = connectMaxWidth).fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 17.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1323,138 +1330,157 @@ fun ConnectTab(
                         }
                     }
                     val recentSix = remember(devices) { devices.take(6) }
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(recentSix, key = { "recent-${it.code}" }) { device ->
-                            val preview = previewEntries[app.devicePreviews.keyOf(device)]
-                            val live = sessions.any {
-                                it.phase.value == RemoteSession.Phase.Live &&
-                                    (it.code == device.code || (!device.hostKey.isNullOrBlank() && it.hostKey.equals(device.hostKey, ignoreCase = true)))
-                            }
-                            val isOnline = live ||
-                                preview?.status == DevicePreviewManager.Status.ONLINE ||
-                                preview?.status == DevicePreviewManager.Status.LOCKED
-                            val thumbBmp = if (settings.devicePreview) preview?.bitmap else null
-                            val accent = osAccent(device.hostOs, MaterialTheme.colorScheme.primary)
-                            Surface(
-                                onClick = {
-                                    if (busyCode == null && waitingCode == null) {
-                                        connect(device.code, viewOnly = watchOnly)
+                    val renderRecentCard: @Composable (SavedDevice, Modifier) -> Unit = { device, cardMod ->
+                        val preview = previewEntries[app.devicePreviews.keyOf(device)]
+                        val live = sessions.any {
+                            it.phase.value == RemoteSession.Phase.Live &&
+                                (it.code == device.code || (!device.hostKey.isNullOrBlank() && it.hostKey.equals(device.hostKey, ignoreCase = true)))
+                        }
+                        val isOnline = live ||
+                            preview?.status == DevicePreviewManager.Status.ONLINE ||
+                            preview?.status == DevicePreviewManager.Status.LOCKED
+                        val thumbBmp = if (settings.devicePreview) preview?.bitmap else null
+                        val accent = osAccent(device.hostOs, MaterialTheme.colorScheme.primary)
+                        Surface(
+                            onClick = {
+                                if (busyCode == null && waitingCode == null) {
+                                    connect(device.code, viewOnly = watchOnly)
+                                }
+                            },
+                            modifier = cardMod,
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = if (isOnline) {
+                                androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.42f))
+                            } else {
+                                cardBorder(alpha = 0.45f)
+                            },
+                        ) {
+                            Column {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(
+                                                    accent.copy(alpha = if (isDark) 0.22f else 0.14f),
+                                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                ),
+                                            ),
+                                        ),
+                                ) {
+                                    if (thumbBmp != null) {
+                                        Image(
+                                            bitmap = thumbBmp.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(13.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
+                                            modifier = Modifier.align(Alignment.Center).size(42.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    osIcon(device.hostOs),
+                                                    contentDescription = null,
+                                                    tint = accent,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
                                     }
-                                },
-                                modifier = Modifier.width(recentWidth),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = if (isOnline) {
-                                    androidx.compose.foundation.BorderStroke(1.dp, Brand.good.copy(alpha = 0.42f))
-                                } else {
-                                    cardBorder(alpha = 0.45f)
-                                },
-                            ) {
-                                Column {
                                     Box(
                                         Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(16f / 9f)
+                                            .fillMaxSize()
                                             .background(
-                                                Brush.linearGradient(
+                                                Brush.verticalGradient(
                                                     listOf(
-                                                        accent.copy(alpha = if (isDark) 0.22f else 0.14f),
-                                                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        Color(0x36080C12),
+                                                        Color.Transparent,
+                                                        Color(0x72080C12),
                                                     ),
                                                 ),
                                             ),
-                                    ) {
-                                        if (thumbBmp != null) {
-                                            Image(
-                                                bitmap = thumbBmp.asImageBitmap(),
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        } else {
-                                            Surface(
-                                                shape = RoundedCornerShape(13.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
-                                                modifier = Modifier.align(Alignment.Center).size(42.dp),
+                                    )
+                                    if (isOnline) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xA80A0F18),
+                                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        osIcon(device.hostOs),
-                                                        contentDescription = null,
-                                                        tint = accent,
-                                                        modifier = Modifier.size(22.dp),
-                                                    )
-                                                }
+                                                Box(Modifier.size(5.dp).clip(CircleShape).background(Brand.good))
+                                                Text(
+                                                    stringResource(if (live) R.string.session_active else R.string.device_status_online),
+                                                    color = Color(0xFFF8FAFC),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
                                             }
-                                        }
-                                        Box(
-                                            Modifier
-                                                .fillMaxSize()
-                                                .background(
-                                                    Brush.verticalGradient(
-                                                        listOf(
-                                                            Color(0x36080C12),
-                                                            Color.Transparent,
-                                                            Color(0x72080C12),
-                                                        ),
-                                                    ),
-                                                ),
-                                        )
-                                        if (isOnline) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = Color(0xA80A0F18),
-                                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                                            ) {
-                                                Row(
-                                                    Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Box(Modifier.size(5.dp).clip(CircleShape).background(Brand.good))
-                                                    Text(
-                                                        stringResource(if (live) R.string.session_active else R.string.device_status_online),
-                                                        color = Color(0xFFF8FAFC),
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                        Text(
-                                            device.title().ifBlank { Code.format(device.code) },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val detail = listOf(device.hostOs.ifBlank { Code.format(device.code) }, Messages.ago(ctx, device.lastUsed))
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" · ")
-                                        Text(
-                                            detail,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (errorCode == device.code && error != null && code != device.code) {
-                                            Text(
-                                                error.orEmpty(),
-                                                color = MaterialTheme.colorScheme.error,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
                                         }
                                     }
                                 }
+                                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    Text(
+                                        device.title().ifBlank { Code.format(device.code) },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val detail = listOf(device.hostOs.ifBlank { Code.format(device.code) }, Messages.ago(ctx, device.lastUsed))
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · ")
+                                    Text(
+                                        detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (errorCode == device.code && error != null && code != device.code) {
+                                        Text(
+                                            error.orEmpty(),
+                                            color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if ((isTablet || phoneLandscape) && recentSix.size <= 3) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            recentSix.forEach { device ->
+                                renderRecentCard(device, Modifier.weight(1f))
+                            }
+                            if (recentSix.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(recentSix, key = { "recent-${it.code}" }) { device ->
+                                renderRecentCard(device, Modifier.width(recentWidth))
                             }
                         }
                     }
@@ -1467,6 +1493,7 @@ fun ConnectTab(
                 ServerProblemCard(
                     text = Messages.problem(ctx, (server as ServerState.Disconnected).reason) + "\n" + stringResource(R.string.lan_offline_hint),
                     onOpenSettings = if (BuildConfig.LOCK_SERVERS) null else onOpenSettings,
+                    maxWidth = connectMaxWidth,
                 )
             }
         }
@@ -1531,7 +1558,7 @@ fun ConnectTab(
                     item {
                         Row(
                             modifier = Modifier
-                                .widthIn(max = ContentMaxWidth)
+                                .widthIn(max = devicesMaxWidth)
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1573,7 +1600,7 @@ fun ConnectTab(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                             ),
                             modifier = Modifier
-                                .widthIn(max = ContentMaxWidth)
+                                .widthIn(max = devicesMaxWidth)
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                         )
@@ -1722,6 +1749,7 @@ fun ConnectTab(
                     EmptyDevices(
                         onQuickConnect = onOpenConnect,
                         onScanQr = { directScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
+                        maxWidth = devicesMaxWidth,
                     )
                 }
             } else if (matches.isEmpty() && filteredSsh.isEmpty()) {
@@ -2476,11 +2504,19 @@ fun ConnectTab(
 }
 
 @Composable
-private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, session: RemoteSession, onOpen: () -> Unit, onDisconnect: () -> Unit) {
+private fun ActiveSessionCard(
+    name: String,
+    os: String,
+    monitorMode: Boolean,
+    session: RemoteSession,
+    onOpen: () -> Unit,
+    onDisconnect: () -> Unit,
+    maxWidth: Dp = ContentMaxWidth,
+) {
     Card(
         onClick = onOpen,
         modifier = Modifier
-            .widthIn(max = ContentMaxWidth)
+            .widthIn(max = maxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(22.dp),
@@ -2503,10 +2539,14 @@ private fun ActiveSessionCard(name: String, os: String, monitorMode: Boolean, se
 }
 
 @Composable
-private fun ServerProblemCard(text: String, onOpenSettings: (() -> Unit)?) {
+private fun ServerProblemCard(
+    text: String,
+    onOpenSettings: (() -> Unit)?,
+    maxWidth: Dp = ContentMaxWidth,
+) {
     Card(
         Modifier
-            .widthIn(max = ContentMaxWidth)
+            .widthIn(max = maxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(22.dp),
@@ -2530,10 +2570,11 @@ private fun ServerProblemCard(text: String, onOpenSettings: (() -> Unit)?) {
 private fun EmptyDevices(
     onQuickConnect: () -> Unit = {},
     onScanQr: () -> Unit = {},
+    maxWidth: Dp = ContentMaxWidth,
 ) {
     Surface(
         modifier = Modifier
-            .widthIn(max = ContentMaxWidth)
+            .widthIn(max = maxWidth)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(20.dp),

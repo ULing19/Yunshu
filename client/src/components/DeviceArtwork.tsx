@@ -18,9 +18,18 @@ export function inferDeviceKind(os?: string | null, name?: string | null): Devic
             ? "ios"
             : "other";
   if (n.includes("tv") || n.includes("电视") || n.includes("box") || n.includes("盒子")) return "tv";
-  if (n.includes("pad") || n.includes("tab") || n.includes("平板")) return "tablet";
+  const isTabletModel =
+    n.includes("pad") ||
+    n.includes("tab") ||
+    n.includes("平板") ||
+    n.includes("matepad") ||
+    n.includes("xiaomipad") ||
+    n.includes("redmipad") ||
+    /^(pa2[3-9]|dpd|opd)/i.test(n.trim()) ||
+    /\b(pa2[3-9]\d{2}|dpd\d{4}|opd\d{4})\b/i.test(n);
+  if (isTabletModel) return "tablet";
   if (k === "android" || k === "ios") {
-    return n.includes("pad") || n.includes("tab") ? "tablet" : "phone";
+    return "phone";
   }
   if (k === "mac") {
     if (n.includes("mini") || n.includes("studio") || n.includes("imac")) return "workstation";
