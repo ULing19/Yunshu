@@ -840,7 +840,7 @@ fun SettingsTab(
                             val selectedDev = devices.firstOrNull { it.code == s.quickTransferTargetCode }
                             val resolved = app.backgroundTransfer.resolveTarget(s, devices)
                             val targetDesc = when {
-                                selectedDev != null -> "${selectedDev.title().ifBlank { Code.format(selectedDev.code) }} (${Code.format(selectedDev.code)})"
+                                selectedDev != null -> selectedDev.title().ifBlank { selectedDev.hostOs }
                                 resolved != null -> "${stringResource(R.string.quick_transfer_target_auto)} · ${resolved.title().ifBlank { Code.format(resolved.code) }}"
                                 else -> stringResource(R.string.quick_transfer_target_none)
                             }
@@ -1301,7 +1301,7 @@ fun SettingsTab(
                             Item(
                                 Icons.Outlined.Refresh,
                                 stringResource(R.string.share_new_code),
-                                if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
+                                if (saved != null) stringResource(R.string.settings_new_code_ready) else stringResource(R.string.settings_no_code),
                                 enabled = saved != null,
                             ) { dialog = "newCode" }
                             if (paired > 0) {
@@ -1789,7 +1789,7 @@ fun SettingsTab(
                     } else {
                         val dev = devices.firstOrNull { it.code == code }
                         val name = dev?.title()?.ifBlank { Code.format(code) } ?: Code.format(code)
-                        Text("$name (${Code.format(code)})")
+                        Text(listOfNotNull(name, dev?.hostOs?.takeIf { it.isNotBlank() }).distinct().joinToString(" · "))
                     }
                 },
                 onDismiss = { dialog = null },

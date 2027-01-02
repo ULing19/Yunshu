@@ -2,16 +2,19 @@ package app.airhand.android.ui.session
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.R
@@ -50,22 +54,190 @@ internal data class TabletTool(
     val invoke: () -> Unit,
 )
 
+// Dimensions and opacity calibrated via ADB measurement of UU Remote on 400dpi tablet (1238.4 × 825.6 dp).
+private val railWidth = 64.dp
+private val floatingOrbSize = 40.dp
+private val railBase = Color(0xFF0E1014)
+private val drawerBase = Color(0xFF222328)
+private val railInk = Color(0xFFF2F5F8)
+internal val railAccent = Color(0xFF00DFC4)
+internal val tabletCardColor = Color.White.copy(alpha = 0.09f)
+internal val tabletCardBorder = Color.White.copy(alpha = 0.08f)
+internal val tabletHairline = Color.White.copy(alpha = 0.10f)
+private val tabletTileActive = Color(0xFF00B8A9)
+private val tabletTileDanger = Color(0xFF4A2029)
+
+private val tabletDrawerScheme = darkColorScheme(
+    primary = Color(0xFF00DFC4),
+    onPrimary = Color(0xFF03211D),
+    primaryContainer = Color(0xFF0D3332),
+    onPrimaryContainer = Color(0xFFA8FFF2),
+    secondary = Color(0xFF009CE6),
+    onSecondary = Color(0xFF032333),
+    background = Color(0xFF1B1C20),
+    onBackground = Color(0xFFF2F5F8),
+    surface = Color(0xFF222328),
+    onSurface = Color(0xFFF2F5F8),
+    surfaceVariant = Color(0xFF2E3036),
+    onSurfaceVariant = Color(0xFFB0B7C3),
+    surfaceContainer = Color(0xFF26272D),
+    surfaceContainerHigh = Color(0xFF32343B),
+    surfaceContainerHighest = Color(0xFF3C3E46),
+    outline = Color(0xFF525661),
+    outlineVariant = Color(0xFF3A3D45),
+    error = Color(0xFFFF5C6E),
+    onError = Color.White,
+    errorContainer = Color(0xFF471C26),
+    onErrorContainer = Color(0xFFFFDDE2),
+)
+
 @Composable
-internal fun TabletMenuRow(icon: ImageVector, label: Int, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
-        .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun TabletMenuCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = tabletCardColor,
+        border = BorderStroke(0.5.dp, tabletCardBorder),
+        contentColor = railInk,
+    ) {
+        Column(content = content)
     }
 }
 
-private val railWidth = 72.dp
-private val railInk = Color(0xFFF1F6FA)
-private val railAccent = Color(0xFF62E9D4)
+@Composable
+internal fun TabletQuickTile(
+    icon: ImageVector,
+    label: Int,
+    active: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val bg = when {
+        danger -> tabletTileDanger
+        active -> tabletTileActive
+        else -> tabletCardColor
+    }
+    val border = when {
+        danger -> Color(0xFFFF5C6E).copy(alpha = 0.35f)
+        active -> Color.Transparent
+        else -> tabletCardBorder
+    }
+    val tint = when {
+        danger -> Color(0xFFFF8F9B)
+        active -> Color(0xFF03211D)
+        else -> railInk
+    }
+    Column(
+        modifier = Modifier
+            .size(68.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(0.5.dp, border, RoundedCornerShape(12.dp))
+            .semantics { selected = active }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, null, Modifier.size(23.dp), tint = tint)
+        Text(
+            stringResource(label),
+            color = tint,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
 
-/** Keep the video surface and its touch coordinates fixed. Only an open detail pane
+@Composable
+internal fun TabletMenuRow(
+    icon: ImageVector,
+    label: Int,
+    trailingText: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = railInk.copy(alpha = 0.88f))
+        Text(
+            stringResource(label),
+            Modifier.weight(1f),
+            color = railInk,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                trailingText,
+                color = railAccent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = railInk.copy(alpha = 0.55f))
+    }
+}
+
+@Composable
+internal fun TabletSegmentedTabs(
+    leftLabel: String,
+    rightLabel: String,
+    leftSelected: Boolean,
+    onSelectLeft: () -> Unit,
+    onSelectRight: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(
+            Triple(leftLabel, leftSelected, onSelectLeft),
+            Triple(rightLabel, !leftSelected, onSelectRight),
+        ).forEach { (label, active, onClick) ->
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (active) tabletTileActive else Color.Transparent)
+                    .semantics { selected = active }
+                    .clickable(role = Role.Tab, onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (active) Color(0xFF03211D) else railInk.copy(alpha = 0.82f),
+                    fontSize = 13.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Keep the video surface and its touch coordinates fixed. Only an open detail drawer
  * intercepts taps outside the two rails, so dismissing it cannot click the host. */
 @Composable
 internal fun TabletSessionLayout(
@@ -73,7 +245,8 @@ internal fun TabletSessionLayout(
     right: List<TabletTool>,
     menuOpen: Boolean,
     menuOnLeft: Boolean,
-    title: Int,
+    headerTitle: String,
+    isSubPage: Boolean,
     onBack: (() -> Unit)?,
     autoHide: Boolean,
     opacity: Float,
@@ -83,47 +256,80 @@ internal fun TabletSessionLayout(
 ) {
     Box(Modifier.fillMaxSize()) {
         if (menuOpen) {
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.17f * opacity))
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 0.05f * opacity))
+                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            )
         }
+        val safeTop = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
         val safeBottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
         BoxWithConstraints(
-            Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                .padding(top = 8.dp, bottom = maxOf(safeBottom, bottomInset) + 8.dp),
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(bottom = maxOf(safeBottom, bottomInset)),
         ) {
-            val paneWidth = minOf(368.dp, maxWidth * 0.46f)
-            // The two rails have independent saved positions, timers and collapse controls.
-            TabletRail(left, true, menuOpen && menuOnLeft, autoHide, opacity, onDismiss)
-            TabletRail(right, false, menuOpen && !menuOnLeft, autoHide, opacity, onDismiss)
+            val paneWidth = minOf(340.dp, (maxWidth - railWidth).coerceAtLeast(260.dp))
+            // Both rails have independent saved states, timers and floating orbs.
+            TabletRail(left, true, menuOpen && menuOnLeft, autoHide, opacity, safeTop, onDismiss)
+            TabletRail(right, false, menuOpen && !menuOnLeft, autoHide, opacity, safeTop, onDismiss)
             if (menuOpen) {
-                val visible = remember(menuOnLeft) { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
+                val visible = remember(menuOnLeft) { MutableTransitionState(false).apply { targetState = true } }
                 AnimatedVisibility(
                     visibleState = visible,
-                    modifier = Modifier.align(if (menuOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                        .padding(start = if (menuOnLeft) railWidth + 8.dp else 0.dp,
-                            end = if (menuOnLeft) 0.dp else railWidth + 8.dp),
-                    enter = fadeIn(tween(140)) + slideInHorizontally(tween(180)) { if (menuOnLeft) -it / 4 else it / 4 },
+                    modifier = Modifier
+                        .align(if (menuOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(
+                            start = if (menuOnLeft) railWidth else 0.dp,
+                            end = if (menuOnLeft) 0.dp else railWidth,
+                        ),
+                    enter = fadeIn(tween(140)) + slideInHorizontally(tween(180)) { if (menuOnLeft) -it / 5 else it / 5 },
                 ) {
+                    val drawerShape = if (menuOnLeft) {
+                        RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+                    } else {
+                        RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+                    }
                     Surface(
                         modifier = Modifier.width(paneWidth).fillMaxHeight(),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.73f + opacity * 0.25f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        shadowElevation = 8.dp,
+                        shape = drawerShape,
+                        color = drawerBase.copy(alpha = (0.58f + opacity * 0.36f).coerceIn(0.66f, 0.94f)),
+                        contentColor = railInk,
                     ) {
-                        Column {
-                            Row(Modifier.fillMaxWidth().padding(start = if (onBack == null) 18.dp else 4.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                if (onBack != null) IconButton(onClick = onBack) {
-                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                        MaterialTheme(colorScheme = tabletDrawerScheme) {
+                            Column(Modifier.fillMaxSize().padding(top = safeTop)) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(if (isSubPage) 42.dp else 38.dp)
+                                        .padding(start = if (onBack == null) 16.dp else 4.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (onBack != null) {
+                                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back), tint = railInk)
+                                        }
+                                    }
+                                    Text(
+                                        headerTitle,
+                                        Modifier.weight(1f),
+                                        color = if (isSubPage) railInk else railInk.copy(alpha = 0.80f),
+                                        style = if (isSubPage) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Outlined.Close, stringResource(R.string.close), Modifier.size(18.dp), tint = railInk.copy(alpha = 0.78f))
+                                    }
                                 }
-                                Text(stringResource(title), Modifier.weight(1f),
-                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
+                                if (isSubPage) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = tabletHairline)
+                                }
+                                Box(Modifier.weight(1f).fillMaxWidth()) { content() }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) { content() }
                         }
                     }
                 }
@@ -139,10 +345,11 @@ private fun BoxWithConstraintsScope.TabletRail(
     paneOpen: Boolean,
     autoHide: Boolean,
     opacity: Float,
+    safeTop: Dp,
     onDismiss: () -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(true) }
-    var position by rememberSaveable { mutableFloatStateOf(0.5f) }
+    var position by rememberSaveable { mutableFloatStateOf(0.08f) }
     var interacting by remember { mutableStateOf(false) }
     var lastTouch by remember { mutableLongStateOf(0L) }
     val open = expanded || paneOpen
@@ -152,75 +359,158 @@ private fun BoxWithConstraintsScope.TabletRail(
             expanded = false
         }
     }
-    val shape = if (left) RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
-        else RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
     val alignment = if (left) Alignment.TopStart else Alignment.TopEnd
-    val travel = (maxHeight - 68.dp).coerceAtLeast(0.dp)
+    val travel = (maxHeight - safeTop - floatingOrbSize - 12.dp).coerceAtLeast(0.dp)
     val travelPx = with(LocalDensity.current) { travel.toPx() }
-    val handle = if (open) Modifier.fillMaxWidth().height(48.dp) else Modifier.size(28.dp, 68.dp)
-        .pointerInput(travelPx) {
-            detectVerticalDragGestures { change, delta ->
-                change.consume()
-                if (travelPx > 0f) position = (position + delta / travelPx).coerceIn(0f, 1f)
-            }
-        }
-    // Move only the incoming surface. The previous hit area disappears immediately.
     val entrance = remember(open) { Animatable(0f) }
     LaunchedEffect(entrance) { entrance.animateTo(1f, tween(if (open) 180 else 130)) }
-    Surface(
-        modifier = Modifier.align(alignment).offset {
-            val distance = if (open) railWidth else 28.dp
-            androidx.compose.ui.unit.IntOffset((distance * (1f - entrance.value)).roundToPx() * if (left) -1 else 1, 0)
-        }.then(
-            if (open) Modifier.width(railWidth).fillMaxHeight() else Modifier.offset(y = travel * position),
-        ).pointerInput(Unit) {
-            try {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        interacting = event.changes.any { it.pressed }
-                        if (!interacting) lastTouch = event.changes.first().uptimeMillis
+
+    val interactionModifier = Modifier.pointerInput(Unit) {
+        try {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    interacting = event.changes.any { it.pressed }
+                    if (!interacting) lastTouch = event.changes.first().uptimeMillis
+                }
+            }
+        } finally {
+            interacting = false
+        }
+    }
+
+    if (!open) {
+        // UU-style 40×40dp floating translucent control orb, vertically draggable along its edge.
+        Surface(
+            modifier = Modifier
+                .align(alignment)
+                .padding(top = safeTop + 6.dp, start = if (left) 6.dp else 0.dp, end = if (left) 0.dp else 6.dp)
+                .offset {
+                    val xShift = ((floatingOrbSize + 6.dp) * (1f - entrance.value)).roundToPx() * if (left) -1 else 1
+                    IntOffset(xShift, (travelPx * position).toInt())
+                }
+                .size(floatingOrbSize)
+                .pointerInput(travelPx) {
+                    detectVerticalDragGestures { change, delta ->
+                        change.consume()
+                        if (travelPx > 0f) position = (position + delta / travelPx).coerceIn(0f, 1f)
                     }
                 }
-            } finally { interacting = false }
-        },
-        shape = shape,
-        color = Color(0xFF17232D).copy(alpha = if (open) 0.55f + opacity * 0.40f else 0.20f + opacity * 0.46f),
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
-        contentColor = railInk,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(handle.clickable(role = Role.Button) {
-                if (paneOpen) onDismiss()
-                expanded = !open
-            }, contentAlignment = Alignment.Center) {
+                .then(interactionModifier),
+            shape = CircleShape,
+            color = railBase.copy(alpha = (opacity * 0.52f).coerceIn(0.18f, 0.60f)),
+            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+            contentColor = railAccent,
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(role = Role.Button) { expanded = true },
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
-                    if (left == open) Icons.Outlined.ChevronLeft else Icons.Outlined.ChevronRight,
-                    stringResource(if (open) R.string.tablet_collapse_rail else R.string.tablet_expand_rail,
-                        stringResource(if (left) R.string.tablet_tools else R.string.tablet_actions)),
-                    tint = if (open) railInk else railAccent,
+                    if (left) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
+                    stringResource(
+                        R.string.tablet_expand_rail,
+                        stringResource(if (left) R.string.tablet_tools else R.string.tablet_actions),
+                    ),
+                    Modifier.size(20.dp),
+                    tint = railAccent,
                 )
             }
-            if (open) {
-                HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = railInk.copy(alpha = 0.14f))
-                BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                    val height = maxHeight
-                    Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = height),
-                        verticalArrangement = Arrangement.SpaceEvenly) {
-                        tools.forEach { tool ->
+        }
+        return
+    }
+
+    // Flush full-height 64dp edge bar matching ADB-measured UU Remote dimensions and opacity (~0.64 at 85%).
+    Surface(
+        modifier = Modifier
+            .align(alignment)
+            .offset {
+                val xShift = (railWidth * (1f - entrance.value)).roundToPx() * if (left) -1 else 1
+                IntOffset(xShift, 0)
+            }
+            .width(railWidth)
+            .fillMaxHeight()
+            .then(interactionModifier),
+        shape = RoundedCornerShape(0.dp),
+        color = railBase.copy(alpha = (opacity * 0.75f).coerceIn(0.22f, 0.82f)),
+        contentColor = railInk,
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            // Subtle 1dp inner hairline border separating rail from video/drawer.
+            Box(
+                Modifier
+                    .align(if (left) Alignment.CenterEnd else Alignment.CenterStart)
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(tabletHairline),
+            )
+            Column(
+                Modifier.fillMaxSize().padding(top = safeTop),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clickable(role = Role.Button) {
+                            if (paneOpen) onDismiss()
+                            expanded = false
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (left) Icons.Outlined.ChevronLeft else Icons.Outlined.ChevronRight,
+                        stringResource(
+                            R.string.tablet_collapse_rail,
+                            stringResource(if (left) R.string.tablet_tools else R.string.tablet_actions),
+                        ),
+                        Modifier.size(18.dp),
+                        tint = railInk.copy(alpha = 0.72f),
+                    )
+                }
+                HorizontalDivider(thickness = 0.75.dp, color = tabletHairline)
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val minCellHeight = 72.dp
+                    val totalMin = minCellHeight * tools.size
+                    val useEqualWeight = tools.isNotEmpty() && maxHeight >= totalMin
+                    Column(
+                        if (useEqualWeight) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                        },
+                    ) {
+                        tools.forEachIndexed { index, tool ->
                             val tint = if (tool.active) railAccent else railInk
+                            val cellMod = if (useEqualWeight) {
+                                Modifier.fillMaxWidth().weight(1f)
+                            } else {
+                                Modifier.fillMaxWidth().height(minCellHeight)
+                            }
                             Column(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                    .background(if (tool.active) railAccent.copy(alpha = 0.13f) else Color.Transparent)
+                                modifier = cellMod
+                                    .background(if (tool.active) railAccent.copy(alpha = 0.12f) else Color.Transparent)
                                     .semantics { selected = tool.active }
                                     .clickable(role = Role.Button, onClick = tool.invoke)
-                                    .padding(vertical = 10.dp, horizontal = 2.dp),
+                                    .padding(horizontal = 3.dp, vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
                             ) {
                                 Icon(tool.icon, null, Modifier.size(23.dp), tint = tint)
-                                Text(stringResource(tool.label), color = tint, fontSize = 12.sp, lineHeight = 15.sp,
-                                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    stringResource(tool.label),
+                                    color = tint,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (index < tools.lastIndex) {
+                                HorizontalDivider(thickness = 0.75.dp, color = tabletHairline)
                             }
                         }
                     }

@@ -1398,5 +1398,17 @@
     <string name="tablet_display">Display</string>
     <string name="tablet_rotate">Rotate</string>
     <string name="tablet_exit">Disconnect</string>
+    <string name="tablet_pip_mode">Mini window</string>
+    <string name="tablet_fullscreen">Full screen</string>
+    <string name="tablet_enable_keymap">Key mapping</string>
+    <string name="tablet_touch_screen">Touch screen</string>
+    <string name="tablet_mouse_pointer">Mouse pointer</string>
+    <string name="tablet_mouse_touch_more">Mouse &amp; touch settings</string>
+    <string name="tablet_safety">Security</string>
+    <string name="tablet_more">More</string>
+    <string name="tablet_system_shortcuts">System shortcuts</string>
+    <string name="tablet_open_usb_share">USB &amp; port sharing</string>
+    <string name="tablet_open_usb_share_desc">Forward connected USB devices or local ports</string>
+    <string name="settings_new_code_ready">Control code assigned · changing invalidates the old code right away</string>
 </resources>
 

@@ -917,7 +917,7 @@ fun TransferTab(
                                 if (settings.quickTransferTargetCode.isBlank()) {
                                     "${stringResource(R.string.quick_transfer_target_auto)} · $label"
                                 } else {
-                                    "$label (${Code.format(bgTarget.code)})"
+                                    label
                                 }
                             }
                             else -> stringResource(R.string.quick_transfer_target_none)
@@ -1312,7 +1312,7 @@ fun TransferTab(
                 } else {
                     val dev = devices.firstOrNull { it.code == code }
                     val name = dev?.title()?.ifBlank { Code.format(code) } ?: Code.format(code)
-                    Text("$name (${Code.format(code)})")
+                    Text(listOfNotNull(name, dev?.hostOs?.takeIf { it.isNotBlank() }).distinct().joinToString(" · "))
                 }
             },
             onDismiss = { showBgTargetDialog = false },

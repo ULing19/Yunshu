@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { openHostQrModal, openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
+import { openSession, setOfficePrivacy, toggleHostPreference } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { clearDevicePreviews, useDevicePreview } from "../lib/devicePreview";
 import { deviceTitle, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { IOS } from "../lib/ios";
-import { triggerIosHaptic, writeIosClipboard } from "../lib/download";
+import { triggerIosHaptic } from "../lib/download";
 import { scanAndApplyIosQr } from "../lib/inviteDispatch";
 import { PhoneSessionList } from "./PhoneSessionControls";
 import { presetSettings } from "../lib/presets";
 import { formatDeviceInvite } from "../lib/qrInvite";
-import { formatHostShareText } from "../lib/quickParse";
 import {
   detectActiveScenario,
   searchSettings,
@@ -21,7 +20,6 @@ import {
 } from "../lib/settingsSearch";
 import { serverStatus, store, useRemoteDevices, useStore, type NavPage, type SettingsSection } from "../lib/store";
 import {
-  CopyButton,
   DropSettingsTab,
   GeneralSettingsTab,
   HostSettingsTab,
@@ -32,13 +30,11 @@ import {
 import { ConnectView, loadPinnedKeys, MyDevices, togglePinnedKey } from "./ConnectView";
 import { DeviceArtwork, inferDeviceKind } from "./DeviceArtwork";
 import { IosScreenShare } from "./IosScreenShare";
-import { formatCode6 } from "./PairingCode";
 import { EmbeddedDropPanel } from "./ScanDropWindow";
 import { useSshStore } from "../lib/sshClient";
 import {
   IconBolt,
   IconChevron,
-  IconClipboard,
   IconClose,
   IconCloud,
   IconDrop,
@@ -663,15 +659,6 @@ function ThisPcHeroStrip() {
               </span>
             )}
           </div>
-          {tray.hostCode !== null && (
-            <div className="uu-this-pc-codes">
-              <span className="uu-this-pc-kv">
-                <span className="muted">{t("hostCard.code")}</span>
-                <code className="mono uu-this-pc-code">{formatCode6(tray.hostCode)}</code>
-                <CopyButton text={String(tray.hostCode).padStart(6, "0")} compact />
-              </span>
-            </div>
-          )}
         </div>
       </div>
 
@@ -681,39 +668,14 @@ function ThisPcHeroStrip() {
             {t("tray.startService")}
           </button>
         ) : (
-          tray.hostCode !== null && (
-            <>
-              <button
-                type="button"
-                className="chip-btn"
-                title={t("quick.copyInvite")}
-                onClick={() => {
-                  const shareText = formatHostShareText({
-                    hostCode: tray.hostCode,
-                    directAddr: tray.directAddrs?.[0] ?? app?.directAddrs?.[0] ?? null,
-                    pairing: null,
-                    online: hostState === "connected",
-                    lang: getLang(),
-                  });
-                  if (shareText) {
-                    void writeIosClipboard(shareText).then(() => store.showToast(t("quick.inviteCopied"), true));
-                  }
-                }}
-              >
-                <IconClipboard size={13} />
-                <span>{t("quick.copyInvite")}</span>
-              </button>
-              <button
-                type="button"
-                className="chip-btn accent"
-                title={t("qr.hostTitle")}
-                onClick={() => void openHostQrModal()}
-              >
-                <IconQr size={13} />
-                <span>{t("qr.shareHostBtn")}</span>
-              </button>
-            </>
-          )
+          <button
+            type="button"
+            className="chip-btn accent"
+            onClick={() => store.setNavPage("remote")}
+          >
+            <IconBolt size={13} />
+            <span>{t("hostCard.goAssist")}</span>
+          </button>
         )}
       </div>
     </section>
@@ -858,10 +820,6 @@ function DeviceHeroView({
             <div className="uu-hero-kv">
               <span className="uu-hero-k">{t("uu.heroLastSeen")}</span>
               <span className="uu-hero-v">{device.lastUsed ? relativeTime(device.lastUsed, Date.now(), getLang()) : "—"}</span>
-            </div>
-            <div className="uu-hero-kv" style={{ gridColumn: "span 2" }}>
-              <span className="uu-hero-k">{t("uu.heroDeviceCode")}</span>
-              <span className="uu-hero-v mono">{formatCode6(Number(device.code) || 0)}</span>
             </div>
           </div>
 

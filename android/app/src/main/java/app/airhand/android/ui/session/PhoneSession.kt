@@ -68,7 +68,9 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
@@ -78,6 +80,7 @@ import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -88,6 +91,7 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
@@ -128,6 +132,7 @@ import app.airhand.android.ui.YunshuSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -235,6 +240,8 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
 
 private enum class Page(val title: Int) {
     MAIN(R.string.tablet_remote_controls), DISPLAY_AUDIO(R.string.cat_display_audio),
+    SAFETY(R.string.tablet_safety), PERIPHERALS(R.string.tablet_peripherals),
+    MORE(R.string.tablet_more), SYSTEM_SHORTCUTS(R.string.tablet_system_shortcuts),
     MOUSE_TOUCH(R.string.cat_mouse_touch), KEYBOARD(R.string.cat_keyboard),
     ON_SCREEN_KEYS(R.string.cat_on_screen_keys), DROP(R.string.cat_drop),
     POWER(R.string.power_menu), HELP(R.string.cat_help_info),
@@ -848,6 +855,22 @@ private fun PhoneSessionControls(
     @Composable
     fun SessionMenuBody() {
         val menuScroll = rememberScrollState()
+        val handlePowerSelect: (String) -> Unit = { action ->
+            menu = false
+            if (action == "lock") {
+                val ok = session.sendPower(action)
+                val label = ctx.getString(powerLabelRes(action))
+                val target = name.ifBlank { Code.format(session.code) }
+                android.widget.Toast.makeText(
+                    ctx,
+                    if (ok) ctx.getString(R.string.power_sent, label, target)
+                    else ctx.getString(R.string.power_failed, label, "not live"),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                confirmPower = action
+            }
+        }
         BackHandler(enabled = page != Page.MAIN && !(tabletRails && menuOnLeft)) { page = Page.MAIN }
         LaunchedEffect(page) { menuScroll.scrollTo(0) }
         AnimatedContent(
@@ -874,43 +897,193 @@ private fun PhoneSessionControls(
                 }
                 when (activePage) {
                     Page.MAIN -> if (tabletRails) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            Action(Icons.Outlined.LinkOff, stringResource(R.string.tablet_exit), Modifier.weight(1f), danger = true) {
+                        val isFillScale = settings.phoneScale == ScaleMode.FILL
+                        // 1. Horizontal quick action strip matching UU Remote menu header tiles.
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TabletQuickTile(Icons.Outlined.LinkOff, R.string.tablet_exit, danger = true) {
                                 menu = false
                                 confirmExit = true
                             }
-                            Action(if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-                                stringResource(R.string.tablet_rotate), Modifier.weight(1f)) {
+                            TabletQuickTile(
+                                if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+                                R.string.tablet_rotate,
+                            ) {
                                 menu = false
                                 onRotate()
                             }
-                            Action(if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
-                                stringResource(R.string.tv_sound), Modifier.weight(1f), active = audioOn) { session.setAudio(!audioOn) }
-                            Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), Modifier.weight(1f),
-                                active = viewOnlyOn, onClick = ::toggleViewOnly)
+                            TabletQuickTile(
+                                if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                                R.string.tv_sound,
+                                active = audioOn,
+                            ) { session.setAudio(!audioOn) }
+                            TabletQuickTile(
+                                Icons.Outlined.Visibility,
+                                R.string.view_only_toggle,
+                                active = viewOnlyOn,
+                                onClick = ::toggleViewOnly,
+                            )
+                            TabletQuickTile(Icons.Outlined.PictureInPictureAlt, R.string.tablet_pip_mode) {
+                                menu = false
+                                onSuspend()
+                            }
+                            TabletQuickTile(
+                                if (isFillScale) Icons.Outlined.FitScreen else Icons.Outlined.Fullscreen,
+                                R.string.tablet_fullscreen,
+                                active = isFillScale,
+                            ) {
+                                val next = if (isFillScale) ScaleMode.FIT else ScaleMode.FILL
+                                if (next == ScaleMode.FIT) view.fit()
+                                app.updateSettings { it.copy(phoneScale = next) }
+                            }
                         }
-                        if (panelAllowed) {
-                            MenuSection(stringResource(R.string.cat_mouse_touch))
-                            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (item in UiMode.entries) {
-                                    val trackpad = item == UiMode.TRACKPAD
-                                    Action(if (trackpad) Icons.Outlined.TouchApp else Icons.Outlined.Smartphone,
-                                        stringResource(if (trackpad) R.string.mode_trackpad else R.string.mode_touch),
-                                        Modifier.weight(1f), active = mode == item && mouse == MouseOverlay.OFF) {
-                                        mode = item
-                                        mouse = MouseOverlay.OFF
+
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            // 2. 操作 section matching UU Remote's operation cards.
+                            if (panelAllowed) {
+                                Text(
+                                    stringResource(R.string.tablet_actions),
+                                    color = Color(0xFFB0B7C3),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+                                )
+                                if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                                    TabletMenuCard {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .clickable { page = Page.ON_SCREEN_KEYS }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.SportsEsports, null, Modifier.size(20.dp), tint = Color(0xFFF2F5F8))
+                                            Text(
+                                                stringResource(R.string.tablet_enable_keymap),
+                                                Modifier.weight(1f),
+                                                color = Color(0xFFF2F5F8),
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            YunshuSwitch(
+                                                checked = gameOn,
+                                                onCheckedChange = { enable ->
+                                                    if (enable && gameLayout == null) {
+                                                        page = Page.ON_SCREEN_KEYS
+                                                    } else {
+                                                        app.games.setDevice(session.code, on = enable, layout = gameLayout?.id)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                TabletMenuCard {
+                                    TabletSegmentedTabs(
+                                        leftLabel = stringResource(R.string.tablet_touch_screen),
+                                        rightLabel = stringResource(R.string.tablet_mouse_pointer),
+                                        leftSelected = mode == UiMode.TOUCH,
+                                        onSelectLeft = {
+                                            mode = UiMode.TOUCH
+                                            mouse = MouseOverlay.OFF
+                                        },
+                                        onSelectRight = {
+                                            mode = UiMode.TRACKPAD
+                                            mouse = MouseOverlay.OFF
+                                        },
+                                    )
+                                    HorizontalDivider(
+                                        Modifier.padding(horizontal = 12.dp),
+                                        thickness = 0.5.dp,
+                                        color = tabletHairline,
+                                    )
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clickable(onClick = ::toggleMouse)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Mouse, null, Modifier.size(20.dp), tint = Color(0xFFF2F5F8))
+                                        Text(
+                                            stringResource(R.string.vi_mouse),
+                                            Modifier.weight(1f),
+                                            color = Color(0xFFF2F5F8),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        YunshuSwitch(
+                                            checked = mouse != MouseOverlay.OFF,
+                                            onCheckedChange = { toggleMouse() },
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        Modifier.padding(horizontal = 12.dp),
+                                        thickness = 0.5.dp,
+                                        color = tabletHairline,
+                                    )
+                                    TabletMenuRow(Icons.Outlined.TouchApp, R.string.tablet_mouse_touch_more) {
+                                        page = Page.MOUSE_TOUCH
                                     }
                                 }
                             }
-                            TabletMenuRow(Icons.Outlined.Mouse, R.string.cat_mouse_touch) { page = Page.MOUSE_TOUCH }
-                            TabletMenuRow(Icons.Outlined.Keyboard, R.string.vi_ime) { showKeyboard(KeyboardMode.SYSTEM) }
-                            TabletMenuRow(Icons.Outlined.KeyboardCommandKey, R.string.cat_keyboard) { page = Page.KEYBOARD }
-                            TabletMenuRow(Icons.Outlined.SportsEsports, R.string.cat_on_screen_keys) { page = Page.ON_SCREEN_KEYS }
+
+                            // 3. Grouped submenu card: 显示 / 安全 / 外设 / 更多.
+                            TabletMenuCard {
+                                TabletMenuRow(Icons.Outlined.HighQuality, R.string.tablet_display) {
+                                    page = Page.DISPLAY_AUDIO
+                                }
+                                HorizontalDivider(
+                                    Modifier.padding(horizontal = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = tabletHairline,
+                                )
+                                TabletMenuRow(Icons.Outlined.Security, R.string.tablet_safety) {
+                                    page = Page.SAFETY
+                                }
+                                HorizontalDivider(
+                                    Modifier.padding(horizontal = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = tabletHairline,
+                                )
+                                TabletMenuRow(
+                                    Icons.Outlined.Usb,
+                                    R.string.tablet_peripherals,
+                                    trailingText = if (tunnelRules.isNotEmpty()) "${tunnelRules.size}" else null,
+                                ) {
+                                    page = Page.PERIPHERALS
+                                }
+                                HorizontalDivider(
+                                    Modifier.padding(horizontal = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = tabletHairline,
+                                )
+                                TabletMenuRow(Icons.Outlined.MoreHoriz, R.string.tablet_more) {
+                                    page = Page.MORE
+                                }
+                            }
+
+                            // 4. Separate bottom card: 系统快捷操作.
+                            if (panelAllowed || powerAllowed) {
+                                TabletMenuCard {
+                                    TabletMenuRow(Icons.Outlined.KeyboardCommandKey, R.string.tablet_system_shortcuts) {
+                                        page = Page.SYSTEM_SHORTCUTS
+                                    }
+                                }
+                            }
                         }
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                        TabletMenuRow(Icons.Outlined.PictureInPictureAlt, R.string.vi_suspend) { menu = false; onSuspend() }
-                        if (powerAllowed) TabletMenuRow(Icons.Outlined.PowerSettingsNew, R.string.power_menu) { page = Page.POWER }
-                        TabletMenuRow(Icons.AutoMirrored.Outlined.HelpOutline, R.string.cat_help_info) { page = Page.HELP }
                     } else MainMenu(
                         session, name, landscape, gameOn,
                         os = os,
@@ -1014,26 +1187,136 @@ private fun PhoneSessionControls(
                             ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
                     }
+                    Page.SAFETY -> {
+                        if (privacy != null) {
+                            MenuSection(stringResource(R.string.privacy_toggle))
+                            Privacy(session, os, settings) { update -> app.updateSettings(update) }
+                        }
+                        if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                            val unlockTitle = stringResource(if (os == OsKind.MAC) R.string.mac_unlock_title else R.string.win_unlock_title)
+                            MenuSection(unlockTitle)
+                            MenuRow(
+                                title = unlockTitle,
+                                desc = stringResource(
+                                    when {
+                                        hasUnlockCred && savedDevice?.autoUnlock == true -> R.string.win_unlock_status_auto
+                                        hasUnlockCred -> R.string.win_unlock_status_manual
+                                        else -> R.string.win_unlock_status_off
+                                    },
+                                ),
+                                onClick = {
+                                    menu = false
+                                    unlockDialog = true
+                                },
+                            )
+                        }
+                        if (powerAllowed) {
+                            MenuSection(stringResource(R.string.power_menu))
+                            PowerCategoryPage(onSelect = handlePowerSelect)
+                        }
+                        MenuSection(stringResource(R.string.cat_help_info))
+                        SessionInfoSection(session)
+                    }
+                    Page.PERIPHERALS -> {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if ((!viewOnlyOn || session.monitorMode) && os != OsKind.IOS) {
+                                TabletMenuCard {
+                                    TabletMenuRow(
+                                        Icons.Outlined.Usb,
+                                        R.string.tablet_open_usb_share,
+                                        trailingText = if (tunnelRules.isNotEmpty()) "${tunnelRules.size}" else null,
+                                    ) {
+                                        hideKeyboard()
+                                        menu = false
+                                        showTunnel = true
+                                    }
+                                }
+                            }
+                            TabletMenuCard {
+                                TabletMenuRow(Icons.Outlined.Mouse, R.string.cat_mouse_touch) {
+                                    page = Page.MOUSE_TOUCH
+                                }
+                                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                TabletMenuRow(Icons.Outlined.KeyboardCommandKey, R.string.cat_keyboard) {
+                                    page = Page.KEYBOARD
+                                }
+                            }
+                        }
+                        ToggleRow(
+                            title = stringResource(R.string.external_pointer_to_remote),
+                            desc = stringResource(
+                                if (settings.externalPointerToRemote) R.string.external_pointer_to_remote_on
+                                else R.string.external_pointer_to_remote_off,
+                            ),
+                            checked = settings.externalPointerToRemote,
+                        ) { v -> app.updateSettings { it.copy(externalPointerToRemote = v) } }
+                        ToggleRow(
+                            title = stringResource(R.string.external_keyboard_to_remote),
+                            desc = stringResource(
+                                if (settings.externalKeyboardToRemote) R.string.external_keyboard_to_remote_on
+                                else R.string.external_keyboard_to_remote_off,
+                            ),
+                            checked = settings.externalKeyboardToRemote,
+                        ) { v -> app.updateSettings { it.copy(externalKeyboardToRemote = v) } }
+                        ToggleRow(
+                            title = stringResource(R.string.local_cursor),
+                            desc = stringResource(R.string.local_cursor_desc),
+                            checked = settings.localCursor,
+                        ) { v -> app.updateSettings { it.copy(localCursor = v) } }
+                    }
+                    Page.MORE -> {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            TabletMenuCard {
+                                var hasPrevious = false
+                                if (settings.transferFloatMenu) {
+                                    hasPrevious = true
+                                    TabletMenuRow(Icons.Outlined.FolderOpen, R.string.cat_drop) { page = Page.DROP }
+                                }
+                                if (panelAllowed) {
+                                    if (hasPrevious) HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    hasPrevious = true
+                                    TabletMenuRow(Icons.Outlined.Keyboard, R.string.vi_ime) { showKeyboard(KeyboardMode.SYSTEM) }
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletMenuRow(Icons.Outlined.KeyboardCommandKey, R.string.cat_keyboard) { page = Page.KEYBOARD }
+                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                    TabletMenuRow(Icons.Outlined.SportsEsports, R.string.cat_on_screen_keys) { page = Page.ON_SCREEN_KEYS }
+                                }
+                                if (hasPrevious) HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = tabletHairline)
+                                TabletMenuRow(Icons.AutoMirrored.Outlined.HelpOutline, R.string.cat_help_info) { page = Page.HELP }
+                            }
+                        }
+                    }
+                    Page.SYSTEM_SHORTCUTS -> {
+                        if (actions.isNotEmpty()) {
+                            MenuSection(stringResource(R.string.menu_shortcuts))
+                            SystemActions(actions) { a ->
+                                session.system(a)
+                                menu = false
+                            }
+                        } else {
+                            val shortcuts = remember(os) { combos(os) }
+                            if (shortcuts.isNotEmpty()) {
+                                MenuSection(stringResource(R.string.menu_shortcuts))
+                                if (os == OsKind.MAC) SwapCtrlCommand(session)
+                                Shortcuts(os, shortcuts) { codes ->
+                                    kb.chord(codes)
+                                    menu = false
+                                }
+                            }
+                        }
+                        if (powerAllowed) {
+                            MenuSection(stringResource(R.string.power_menu))
+                            PowerCategoryPage(onSelect = handlePowerSelect)
+                        }
+                    }
                     Page.DROP -> DropCategoryPage(session)
                     Page.POWER -> {
-                        if (powerAllowed) PowerCategoryPage(
-                            onSelect = { action ->
-                                menu = false
-                                if (action == "lock") {
-                                    val ok = session.sendPower(action)
-                                    val label = ctx.getString(powerLabelRes(action))
-                                    val target = name.ifBlank { Code.format(session.code) }
-                                    android.widget.Toast.makeText(
-                                        ctx,
-                                        if (ok) ctx.getString(R.string.power_sent, label, target)
-                                        else ctx.getString(R.string.power_failed, label, "not live"),
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
-                                } else {
-                                    confirmPower = action
-                                }
-                            },
-                        )
+                        if (powerAllowed) PowerCategoryPage(onSelect = handlePowerSelect)
                     }
                     Page.HELP -> {
                         SessionInfoSection(session)
@@ -1085,14 +1368,22 @@ private fun PhoneSessionControls(
         }
         tabletState.SaveableStateProvider("tabletRails") {
             TabletSessionLayout(
-                left = tools, right = actionsRail, menuOpen = menu, menuOnLeft = menuOnLeft,
-                title = page.title,
+                left = tools,
+                right = actionsRail,
+                menuOpen = menu,
+                menuOnLeft = menuOnLeft,
+                headerTitle = if (page == Page.MAIN) name.ifBlank { stringResource(R.string.tablet_remote_controls) } else stringResource(page.title),
+                isSubPage = page != Page.MAIN,
                 onBack = if (menuOnLeft || page == Page.MAIN) null else ({ page = Page.MAIN }),
                 autoHide = settings.floatingHandleAutoHide,
                 opacity = settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f,
                 bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
                 onDismiss = { menu = false },
-            ) { SessionMenuBody() }
+            ) {
+                CompositionLocalProvider(LocalAirhandDark provides true) {
+                    SessionMenuBody()
+                }
+            }
         }
     } else if (menu && !tabletRails) {
         val isDark = LocalAirhandDark.current

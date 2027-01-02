@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.10"
+        default: "0.12.11"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.10' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.11' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,16 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.11 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 平板 UU 风格悬浮双栏、透明度校准与控制码展示收口
+
+          - **Android 平板远控双栏重构**：按实测 UU 远程尺寸与透明度校准为贴边 `64dp` 深色半透明工具栏（默认透明度约 `0.64`），收起后变为可上下拖动的 `40dp` 半透明悬浮球；点击「操作」贴边展开 `340dp` 深色磨砂菜单（透明度约 `0.89`）。
+          - **对齐 UU 详细菜单目录**：顶部横向快捷瓦片支持「退出远控 / 旋转屏幕 / 声音 / 仅观看 / 小窗模式 / 全屏窗口」；下方提供「操作（启用按键映射、屏幕触控/鼠标指针切换、虚拟鼠标、鼠标与触控设置）」「显示 / 安全 / 外设 / 更多」「系统快捷操作」完整分层入口。
+          - **控制码仅在协助与共享页显示**：Windows / macOS / iOS / Android 的设备列表、单设备首页、设备检查器、本机状态横幅与设置页均不再直接展示 6 位控制码，统一收敛至「远程协助 / 共享本机」页面。
           CHANGES
           fi
           if [ "$v" = 0.12.10 ]; then

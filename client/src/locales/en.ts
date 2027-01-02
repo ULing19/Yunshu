@@ -759,6 +759,8 @@ const en: Record<MsgKey, Msg> = {
   "hostCard.serviceStopped": "Host service stopped",
   "hostCard.serviceElsewhere": "Host running in another user session",
   "hostCard.code": "Control code",
+  "hostCard.viewInAssist": "View this device's control code in Remote Assist",
+  "hostCard.goAssist": "Open Remote Assist",
   "iosShare.title": "Share this screen",
   "iosShare.explanation": "This installation shares Yunshu while it is open. To share across apps, sign the app and its broadcast extension with the same App Group.",
   "iosShare.broadcast": "Choose Start Broadcast to share your screen and app audio with paired viewers across apps. Tap the recording indicator to stop.",

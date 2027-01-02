@@ -1392,5 +1392,17 @@
     <string name="tablet_display">显示</string>
     <string name="tablet_rotate">旋转屏幕</string>
     <string name="tablet_exit">退出远控</string>
+    <string name="tablet_pip_mode">小窗模式</string>
+    <string name="tablet_fullscreen">全屏窗口</string>
+    <string name="tablet_enable_keymap">启用按键映射</string>
+    <string name="tablet_touch_screen">屏幕触控</string>
+    <string name="tablet_mouse_pointer">鼠标指针</string>
+    <string name="tablet_mouse_touch_more">鼠标与触控设置</string>
+    <string name="tablet_safety">安全</string>
+    <string name="tablet_more">更多</string>
+    <string name="tablet_system_shortcuts">系统快捷操作</string>
+    <string name="tablet_open_usb_share">USB 与端口共享</string>
+    <string name="tablet_open_usb_share_desc">共享平板连接的 USB 外设或内网端口</string>
+    <string name="settings_new_code_ready">已分配控制码 · 更换后旧控制码立即失效</string>
 </resources>
 

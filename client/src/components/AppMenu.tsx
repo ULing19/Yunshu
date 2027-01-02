@@ -25,7 +25,6 @@ import {
   saveNativePreference,
   toggleHostPreference,
   focusActive,
-  openHostQrModal,
   refreshWebDavPeriodicSync,
   requestToHost,
 } from "../lib/actions";
@@ -59,7 +58,7 @@ import {
   IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
-import { formatCode6, PairingCode } from "./PairingCode";
+import { PairingCode } from "./PairingCode";
 import { Popover } from "./Popover";
 import { QrCopyButton, QrMatrixSvg } from "./QrModal";
 
@@ -734,17 +733,10 @@ export function HostSettingsTab() {
   const lockId = useId();
   const sleepId = useId();
   const awdlId = useId();
-  const [qrErr, setQrErr] = useState<string | null>(null);
 
   if (!tray) return null;
 
   const runTray = (action: string) => void api.tray?.action(action);
-
-  const onShowQr = async () => {
-    setQrErr(null);
-    const ok = await openHostQrModal();
-    if (!ok) setQrErr(t("hostCard.qrUnavailable"));
-  };
 
   return (
     <div className="st-stack">
@@ -774,32 +766,13 @@ export function HostSettingsTab() {
             <div className="st-row-main">
               <span className="st-row-title">{t("tray.hostCode")}</span>
               <span className="st-row-hint">
-                {tray.hostServer.state === "connected"
-                  ? t("hostCard.online")
-                  : tray.hostServer.state === "connecting"
-                    ? t("hostCard.connecting")
-                    : t("hostCard.offline")}
+                {t("hostCard.viewInAssist")}
               </span>
             </div>
-            {tray.hostCode !== null ? (
-              <div className="am-code-wrap">
-                <code className="am-code am-code-lg">{formatCode6(tray.hostCode)}</code>
-                <CopyButton text={String(tray.hostCode).padStart(6, "0")} />
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => void onShowQr()}>
-                  <IconQr size={13} />
-                  <span>{t("qr.shareHostBtn")}</span>
-                </button>
-              </div>
-            ) : (
-              <span className="muted small">—</span>
-            )}
+            <button type="button" className="btn btn-sm btn-tonal" onClick={() => store.setNavPage("remote")}>
+              <span>{t("hostCard.goAssist")}</span>
+            </button>
           </div>
-
-          {qrErr && (
-            <div className="st-inline-err small" role="alert">
-              {qrErr}
-            </div>
-          )}
 
           {tray.showsHost && (
             <div className="st-row">

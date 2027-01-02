@@ -2858,7 +2858,7 @@ private fun DevicePreviewCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = listOf(Code.format(d.code), d.hostOs).filter { it.isNotBlank() }.joinToString(" · ")
+                val subtitle = listOf(d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
                 when {
                     waiting -> Text(
                         stringResource(R.string.device_waiting),
@@ -3238,7 +3238,7 @@ private fun DeviceRow(
                     }
                 }
             }
-            val sub = listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
+            val sub = listOf(d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
             Text(
                 sub,
                 style = MaterialTheme.typography.bodySmall,

@@ -1,10 +1,9 @@
 // 桌面端设备列表右侧常驻检查器（Master-Detail Inspector）：柔和云雾风，集中展示大预览、2×2 快捷工具与 2×2 电源控制
-import { fmtCode, nativeMonitorSpec, openSession } from "../lib/actions";
+import { nativeMonitorSpec, openSession } from "../lib/actions";
 import { api, type PowerAction, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { enqueueDevicePreview, useDevicePreview } from "../lib/devicePreview";
 import { deviceOs as osKey, deviceTitle, isSixDigitCode, relativeTime } from "../lib/devices";
-import { writeIosClipboard } from "../lib/download";
 import { getLang, useT } from "../lib/i18n";
 import { presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -12,7 +11,6 @@ import { classifyHostNetwork, sshStore, type SshHostProfile, type SshTabSession 
 import { store, useSession, useStore } from "../lib/store";
 import { DeviceArtwork, inferDeviceKind } from "./DeviceArtwork";
 import {
-  IconClipboard,
   IconClose,
   IconEye,
   IconFolder,
@@ -346,17 +344,7 @@ function DeviceInspectorBody({
           </button>
         </div>
         <div className="inspector-sub">
-          <button
-            type="button"
-            className="inspector-code-copy mono"
-            title={t("devices.copyCode")}
-            onClick={() => void writeIosClipboard(d.code).then(() => store.showToast(t("qr.copied")))}
-          >
-            <span>{fmtCode(d.code)}</span>
-            <IconClipboard size={11} />
-          </button>
-          {d.os && <span>· {d.os}</span>}
-          <span>· {relativeTime(d.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en")}</span>
+          {[d.os, relativeTime(d.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en")].filter(Boolean).join(" · ")}
         </div>
         {d.group && <span className="inspector-group-pill">{d.group}</span>}
       </div>

@@ -770,6 +770,8 @@ export default {
   "hostCard.serviceStopped": "系统服务未运行",
   "hostCard.serviceElsewhere": "被控端正在其他用户会话运行",
   "hostCard.code": "本机控制码",
+  "hostCard.viewInAssist": "在「开始协助」页查看本机控制码",
+  "hostCard.goAssist": "前往远程协助",
   "iosShare.title": "共享本机屏幕",
   "iosShare.explanation": "当前签名支持云枢应用内共享，切换应用时会停止。跨应用共享需要主应用和广播扩展使用同一个 App Group。",
   "iosShare.broadcast": "选择「开始直播」后，已配对的设备可查看屏幕和应用声音。切换应用可继续共享，点系统录制指示器可随时停止。",

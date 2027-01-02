@@ -743,7 +743,7 @@ function RecentDeviceButton({
       type="button"
       className={`recent-device ${isLive ? "is-online" : ""}`}
       disabled={disabled}
-      title={[title, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
+      title={[title, d.os].filter(Boolean).join(" · ")}
       onClick={onOpen}
     >
       {thumbUrl ? (
@@ -2768,7 +2768,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
   return (
     <article
       className={`device-card ${session ? "open" : ""} ${selected ? "selected" : ""} ${off ? "disabled" : ""} ${effectiveStatus === "offline" ? "is-offline" : ""}`}
-      title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
+      title={[title !== d.name && d.name, d.os].filter(Boolean).join(" · ")}
     >
       <div className="device-card-main">
         <div
@@ -2876,9 +2876,7 @@ function DevicePreviewCard(props: DeviceItemProps) {
                 <span className="device-name">{title}</span>
               )}
               <span className="device-sub">
-                <span className="mono">{fmtCode(d.code)}</span>
-                {d.os && ` · ${d.os}`}
-                {statusTime && ` · ${statusTime}`}
+                {[d.os, statusTime].filter(Boolean).join(" · ") || "—"}
               </span>
             </div>
           </div>
@@ -3050,7 +3048,7 @@ function DeviceRowItem({
       role="button"
       tabIndex={0}
       className={`st-row device-row-item ${session ? "open" : ""} ${selected ? "selected" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
-      title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
+      title={[title !== d.name && d.name, d.os].filter(Boolean).join(" · ")}
       onClick={() => {
         if (editing) return;
         if (clickToSelect) onSelect();
@@ -3096,10 +3094,7 @@ function DeviceRowItem({
             ) : effectiveStatus === "offline" ? (
               <span className="dot closed" />
             ) : null}
-            <span className="mono">{fmtCode(d.code)}</span>
-            {d.os && ` · ${d.os}`}
-            {status && ` · ${status}`}
-            {!session && d.quality && ` · ${p ? presetName(p) : t("connect.customQuality")}`}
+            {[d.os, status, !session && d.quality ? (p ? presetName(p) : t("connect.customQuality")) : null].filter(Boolean).join(" · ")}
           </span>
         </div>
       </div>
