@@ -8,6 +8,16 @@ import org.junit.Test
 
 class SettingsTest {
     @Test
+    fun upgradedTabletKeepsPhoneMenuPreferencesWhenSwitchingLayouts() {
+        val upgraded = Settings.parse(JSONObject().put("sessionMenuStyle", "floating").put("floatingHandleAutoHide", false))
+        assertTrue(upgraded.tabletSideRails)
+        val restored = Settings.parse(upgraded.copy(tabletSideRails = false).toJson())
+        assertFalse(restored.tabletSideRails)
+        assertFalse(restored.floatingHandleAutoHide)
+        assertEquals(SessionMenuStyle.FLOATING, restored.sessionMenuStyle)
+    }
+
+    @Test
     fun remembersScreenMarginsAndMonitorScale() {
         for (margin in listOf(-1, 0, 4, 8)) {
             val saved = Settings(extraMarginPercent = margin, monitorScale = ScaleMode.FILL)

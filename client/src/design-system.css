@@ -409,38 +409,6 @@
   font-weight: 600;
 }
 
-.ds-rail-account {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
-  border-radius: var(--r-ctrl);
-  border: 1px solid var(--line);
-  background: var(--surface-card);
-  text-align: left;
-  transition: border-color 0.14s var(--ease-out), background 0.14s var(--ease-out);
-}
-.ds-rail-account:hover {
-  border-color: var(--line-2);
-  background: var(--hover);
-}
-.ds-rail-account-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-  gap: 1px;
-}
-.ds-rail-account-meta strong {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-}
-.ds-rail-account-meta span {
-  font-size: 11px;
-  color: var(--text-3);
-}
-
 .ds-settings-main {
   min-width: 0;
   display: flex;
@@ -510,9 +478,6 @@
   }
   .ds-nav-btn {
     width: 100%;
-  }
-  .ds-rail-account {
-    margin-top: auto;
   }
   .ds-settings-main {
     overflow-y: auto;

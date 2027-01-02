@@ -3,6 +3,7 @@ package app.airhand.android.ui.session
 import android.content.res.Configuration
 import app.airhand.android.core.PathKind
 import app.airhand.android.ui.hudPathLabelRes
+import app.airhand.android.ui.isTabletLayout
 import app.airhand.android.ui.pathLabelRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -137,6 +138,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -231,7 +233,12 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
-private enum class Page { MAIN, DISPLAY_AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, DROP, POWER, HELP }
+private enum class Page(val title: Int) {
+    MAIN(R.string.tablet_remote_controls), DISPLAY_AUDIO(R.string.cat_display_audio),
+    MOUSE_TOUCH(R.string.cat_mouse_touch), KEYBOARD(R.string.cat_keyboard),
+    ON_SCREEN_KEYS(R.string.cat_on_screen_keys), DROP(R.string.cat_drop),
+    POWER(R.string.power_menu), HELP(R.string.cat_help_info),
+}
 
 /**
  * 手机上的远程画面。
@@ -343,6 +350,9 @@ private fun PhoneSessionControls(
     var collapsedPosition by remember(session) { mutableStateOf<IntOffset?>(null) }
     var menu by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(Page.MAIN) }
+    val tabletRails = isTabletLayout() && settings.tabletSideRails
+    var menuOnLeft by remember(session) { mutableStateOf(false) }
+    val audioOn by session.audioOn.collectAsState()
     var confirmExit by remember { mutableStateOf(false) }
     var confirmPower by remember { mutableStateOf<String?>(null) }
     val viewOnlyOn by session.viewOnlyState.collectAsState()
@@ -456,6 +466,26 @@ private fun PhoneSessionControls(
         keyboard = null
         kb.mods.clear()
     }
+    fun openPage(target: Page, left: Boolean = false) {
+        hideKeyboard()
+        menuOnLeft = left
+        page = target
+        menu = true
+    }
+    fun toggleViewOnly() {
+        val next = !viewOnlyOn
+        session.setViewOnly(next)
+        android.widget.Toast.makeText(ctx, if (next) R.string.view_only_on else R.string.view_only_off,
+            android.widget.Toast.LENGTH_SHORT).show()
+    }
+    fun showDesktop() {
+        menu = false
+        kb.chord(if (os == OsKind.MAC) listOf("MetaLeft", "F3") else listOf("MetaLeft", "KeyD"))
+    }
+    fun showWindows() {
+        menu = false
+        kb.chord(if (os == OsKind.MAC) listOf("ControlLeft", "ArrowUp") else listOf("MetaLeft", "Tab"))
+    }
     fun toggleMouse() {
         if (!panelAllowed) return
         menu = false
@@ -564,6 +594,8 @@ private fun PhoneSessionControls(
 
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
+    val showGame = !virtualMouse && !inPip && gameOn && live && !covered && !imeVisible && editor == null && !virtualKeyboard && !viewOnlyOn
+    val tipsVisible = !menu && (showTips || (showGame && GAME_TIPS !in settings.tipsSeen))
     val navActions = androidNavActions.filter { it in actions }
     val navBar = if (live && !virtualKeyboard && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
@@ -573,7 +605,6 @@ private fun PhoneSessionControls(
 
     Box(Modifier.fillMaxSize()) {
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val showGame = !virtualMouse && !inPip && gameOn && live && !covered && !imeVisible && editor == null && !virtualKeyboard && !viewOnlyOn
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -600,10 +631,7 @@ private fun PhoneSessionControls(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            onClick = {
-                                page = Page.MAIN
-                                menu = true
-                            },
+                            onClick = { openPage(Page.MAIN) },
                             shape = RoundedCornerShape(20.dp),
                             color = Color(0xCC92400E),
                             border = BorderStroke(1.dp, Color(0x99F59E0B)),
@@ -764,8 +792,7 @@ private fun PhoneSessionControls(
             )
         }
 
-        if (!inPip && !covered && editor == null) {
-            val audioOn by session.audioOn.collectAsState()
+        if (!tabletRails && !inPip && !covered && editor == null) {
             val showDesktopQuick = panelAllowed && (os == OsKind.WINDOWS || os == OsKind.MAC)
             val hasUsbQuick = tunnelRules.isNotEmpty() && os != OsKind.IOS
             MenuHandle(
@@ -784,34 +811,22 @@ private fun PhoneSessionControls(
                 onMouse = ::toggleMouse,
                 allowInput = panelAllowed,
                 onToggleAudio = { session.setAudio(!audioOn) },
-                onShowDesktop = {
-                    kb.chord(if (os == OsKind.MAC) listOf("MetaLeft", "F3") else listOf("MetaLeft", "KeyD"))
-                },
-                onShowWindows = {
-                    kb.chord(if (os == OsKind.MAC) listOf("ControlLeft", "ArrowUp") else listOf("MetaLeft", "Tab"))
-                },
+                onShowDesktop = ::showDesktop,
+                onShowWindows = ::showWindows,
                 onOpenUsb = {
                     hideKeyboard()
                     showTunnel = true
                 },
-                onTransfer = {
-                    hideKeyboard()
-                    page = Page.DROP
-                    menu = true
-                },
-                onOpenMenu = {
-                    hideKeyboard()
-                    page = Page.MAIN
-                    menu = true
-                },
+                onTransfer = { openPage(Page.DROP) },
+                onOpenMenu = { openPage(Page.MAIN) },
             )
         }
 
-        if (!inPip && showTips && !covered) {
+        if (tipsVisible && !inPip && showTips && !covered) {
             GestureTips(gm, onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
             })
-        } else if (showGame && GAME_TIPS !in settings.tipsSeen) {
+        } else if (tipsVisible && showGame && GAME_TIPS !in settings.tipsSeen) {
             // 第一次打开游戏按键：说明怎么按、空白处怎么转视角、在哪里改
             GameTips(onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + GAME_TIPS) }
@@ -833,7 +848,7 @@ private fun PhoneSessionControls(
     @Composable
     fun SessionMenuBody() {
         val menuScroll = rememberScrollState()
-        BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
+        BackHandler(enabled = page != Page.MAIN && !(tabletRails && menuOnLeft)) { page = Page.MAIN }
         LaunchedEffect(page) { menuScroll.scrollTo(0) }
         AnimatedContent(
             targetState = page,
@@ -854,21 +869,54 @@ private fun PhoneSessionControls(
                     .verticalScroll(menuScroll)
                     .padding(bottom = 20.dp),
             ) {
+                if (!tabletRails && activePage != Page.MAIN) {
+                    SubPageHeader(stringResource(activePage.title)) { page = Page.MAIN }
+                }
                 when (activePage) {
-                    Page.MAIN -> MainMenu(
+                    Page.MAIN -> if (tabletRails) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                            Action(Icons.Outlined.LinkOff, stringResource(R.string.tablet_exit), Modifier.weight(1f), danger = true) {
+                                menu = false
+                                confirmExit = true
+                            }
+                            Action(if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+                                stringResource(R.string.tablet_rotate), Modifier.weight(1f)) {
+                                menu = false
+                                onRotate()
+                            }
+                            Action(if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                                stringResource(R.string.tv_sound), Modifier.weight(1f), active = audioOn) { session.setAudio(!audioOn) }
+                            Action(Icons.Outlined.Visibility, stringResource(R.string.view_only_toggle), Modifier.weight(1f),
+                                active = viewOnlyOn, onClick = ::toggleViewOnly)
+                        }
+                        if (panelAllowed) {
+                            MenuSection(stringResource(R.string.cat_mouse_touch))
+                            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (item in UiMode.entries) {
+                                    val trackpad = item == UiMode.TRACKPAD
+                                    Action(if (trackpad) Icons.Outlined.TouchApp else Icons.Outlined.Smartphone,
+                                        stringResource(if (trackpad) R.string.mode_trackpad else R.string.mode_touch),
+                                        Modifier.weight(1f), active = mode == item && mouse == MouseOverlay.OFF) {
+                                        mode = item
+                                        mouse = MouseOverlay.OFF
+                                    }
+                                }
+                            }
+                            TabletMenuRow(Icons.Outlined.Mouse, R.string.cat_mouse_touch) { page = Page.MOUSE_TOUCH }
+                            TabletMenuRow(Icons.Outlined.Keyboard, R.string.vi_ime) { showKeyboard(KeyboardMode.SYSTEM) }
+                            TabletMenuRow(Icons.Outlined.KeyboardCommandKey, R.string.cat_keyboard) { page = Page.KEYBOARD }
+                            TabletMenuRow(Icons.Outlined.SportsEsports, R.string.cat_on_screen_keys) { page = Page.ON_SCREEN_KEYS }
+                        }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        TabletMenuRow(Icons.Outlined.PictureInPictureAlt, R.string.vi_suspend) { menu = false; onSuspend() }
+                        if (powerAllowed) TabletMenuRow(Icons.Outlined.PowerSettingsNew, R.string.power_menu) { page = Page.POWER }
+                        TabletMenuRow(Icons.AutoMirrored.Outlined.HelpOutline, R.string.cat_help_info) { page = Page.HELP }
+                    } else MainMenu(
                         session, name, landscape, gameOn,
                         os = os,
                         powerEnabled = powerAllowed,
                         viewOnlyOn = viewOnlyOn,
-                        onToggleViewOnly = {
-                            val next = !viewOnlyOn
-                            session.setViewOnly(next)
-                            android.widget.Toast.makeText(
-                                ctx,
-                                if (next) R.string.view_only_on else R.string.view_only_off,
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
-                        },
+                        onToggleViewOnly = ::toggleViewOnly,
                         onRotate = {
                             menu = false
                             onRotate()
@@ -892,7 +940,7 @@ private fun PhoneSessionControls(
                             confirmExit = true
                         },
                     )
-                    Page.DISPLAY_AUDIO -> SubPage(stringResource(R.string.cat_display_audio), { page = Page.MAIN }) {
+                    Page.DISPLAY_AUDIO -> {
                         VideoCategoryPage(
                             session = session,
                             view = view,
@@ -904,7 +952,7 @@ private fun PhoneSessionControls(
                         MenuSection(stringResource(R.string.cat_audio))
                         AudioCategoryPage(session)
                     }
-                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
+                    Page.MOUSE_TOUCH -> {
                         MouseTouchCategoryPage(
                             session = session,
                             os = os,
@@ -922,7 +970,7 @@ private fun PhoneSessionControls(
                             },
                         )
                     }
-                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
+                    Page.KEYBOARD -> {
                         KeyboardCategoryPage(
                             session = session,
                             os = os,
@@ -946,7 +994,7 @@ private fun PhoneSessionControls(
                             onClose = { menu = false },
                         )
                     }
-                    Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
+                    Page.ON_SCREEN_KEYS -> {
                         if (os != OsKind.ANDROID && os != OsKind.IOS) {
                             GamePage(
                                 session.code,
@@ -966,10 +1014,8 @@ private fun PhoneSessionControls(
                             ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
                     }
-                    Page.DROP -> SubPage(stringResource(R.string.cat_drop), { page = Page.MAIN }) {
-                        DropCategoryPage(session)
-                    }
-                    Page.POWER -> SubPage(stringResource(R.string.power_menu), { page = Page.MAIN }) {
+                    Page.DROP -> DropCategoryPage(session)
+                    Page.POWER -> {
                         if (powerAllowed) PowerCategoryPage(
                             onSelect = { action ->
                                 menu = false
@@ -989,7 +1035,7 @@ private fun PhoneSessionControls(
                             },
                         )
                     }
-                    Page.HELP -> SubPage(stringResource(R.string.cat_help_info), { page = Page.MAIN }) {
+                    Page.HELP -> {
                         SessionInfoSection(session)
                         MenuSection(stringResource(R.string.menu_help))
                         GestureHelp(gm)
@@ -999,7 +1045,56 @@ private fun PhoneSessionControls(
         }
     }
 
-    if (menu) {
+    val tabletState = rememberSaveableStateHolder()
+    if (tabletRails && !inPip && !covered && !tipsVisible && editor == null) {
+        BackHandler(enabled = menu) { menu = false }
+        fun togglePage(target: Page, left: Boolean) {
+            if (menu && page == target) menu = false else openPage(target, left)
+        }
+        val tools = buildList {
+            if (panelAllowed) add(TabletTool(Icons.Outlined.Mouse, R.string.vi_mouse, mouse != MouseOverlay.OFF, ::toggleMouse))
+            add(TabletTool(if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                R.string.tv_sound, audioOn) { session.setAudio(!audioOn) })
+            add(TabletTool(Icons.Outlined.HighQuality, R.string.tablet_display, menu && page == Page.DISPLAY_AUDIO) {
+                togglePage(Page.DISPLAY_AUDIO, true)
+            })
+            if ((!viewOnlyOn || session.monitorMode) && os != OsKind.IOS) {
+                add(TabletTool(Icons.Outlined.Usb, R.string.tablet_peripherals, tunnelRules.isNotEmpty()) {
+                    hideKeyboard()
+                    menu = false
+                    showTunnel = true
+                })
+            }
+            if (settings.transferFloatMenu) add(TabletTool(Icons.Outlined.FolderOpen, R.string.cat_drop, menu && page == Page.DROP) {
+                togglePage(Page.DROP, true)
+            })
+        }
+        val actionsRail = buildList {
+            add(TabletTool(Icons.Outlined.Tune, R.string.tablet_actions, menu && !menuOnLeft) {
+                if (menu && !menuOnLeft) menu = false else openPage(Page.MAIN)
+            })
+            if (panelAllowed) {
+                add(TabletTool(Icons.Outlined.Keyboard, R.string.menu_keyboard, keyboard != null) {
+                    if (keyboard != null) hideKeyboard() else showKeyboard(KeyboardMode.VIRTUAL)
+                })
+                if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                    add(TabletTool(Icons.Outlined.DesktopWindows, R.string.combo_win_d, invoke = ::showDesktop))
+                    add(TabletTool(Icons.Outlined.GridView, R.string.combo_win_tab, invoke = ::showWindows))
+                }
+            }
+        }
+        tabletState.SaveableStateProvider("tabletRails") {
+            TabletSessionLayout(
+                left = tools, right = actionsRail, menuOpen = menu, menuOnLeft = menuOnLeft,
+                title = page.title,
+                onBack = if (menuOnLeft || page == Page.MAIN) null else ({ page = Page.MAIN }),
+                autoHide = settings.floatingHandleAutoHide,
+                opacity = settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f,
+                bottomInset = imeBottom + keysBar + navBar + with(density) { panelHeight.toDp() },
+                onDismiss = { menu = false },
+            ) { SessionMenuBody() }
+        }
+    } else if (menu && !tabletRails) {
         val isDark = LocalAirhandDark.current
         val menuAlpha = (settings.floatingHandleOpacity.coerceIn(Settings.FLOAT_OPACITY_MIN, Settings.FLOAT_OPACITY_MAX) / 100f)
         // 深/浅色模式均保持半透明磨砂通透感，同时随悬浮窗透明度设置平滑调节并保证文字清晰可读
@@ -2143,13 +2238,12 @@ private fun Action(
 }
 
 @Composable
-private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+private fun SubPageHeader(title: String, onBack: () -> Unit) {
     Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back)) }
         Text(title, style = MaterialTheme.typography.titleMedium)
     }
     Spacer(Modifier.height(4.dp))
-    content()
 }
 
 internal data class Combo(val label: Int, val codes: List<String>) {
@@ -2446,6 +2540,28 @@ private fun sliderToKbps(t: Float): Int {
 private fun formatBitrate(kbps: Int): String =
     if (kbps % 1000 == 0) "${kbps / 1000} Mbps" else "%.1f Mbps".format(Locale.US, kbps / 1000.0)
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionMenuStylePicker(settings: Settings, onUpdate: ((Settings) -> Settings) -> Unit) {
+    Text(
+        stringResource(R.string.session_menu_style),
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 4.dp),
+    )
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SessionMenuStyle.entries.forEach { st ->
+            FilterChip(
+                selected = settings.sessionMenuStyle == st,
+                onClick = { onUpdate { it.copy(sessionMenuStyle = st) } },
+                label = {
+                    Text(stringResource(if (st == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
+                        else R.string.session_menu_style_sheet))
+                },
+            )
+        }
+    }
+}
+
 /** 分类 1：视频与画面（状态浮窗、自动旋转、自适应分辨率、画面缩放、画质/编码、多屏切换、防窥模式） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -2492,26 +2608,11 @@ private fun VideoCategoryPage(
         max = Settings.FLOAT_OPACITY_MAX,
         step = Settings.FLOAT_OPACITY_STEP,
     ) { v -> onUpdate { it.copy(floatingHandleOpacity = v) } }
-    Text(
-        stringResource(R.string.session_menu_style),
-        style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 4.dp),
-    )
-    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SessionMenuStyle.entries.forEach { st ->
-            FilterChip(
-                selected = settings.sessionMenuStyle == st,
-                onClick = { onUpdate { it.copy(sessionMenuStyle = st) } },
-                label = {
-                    Text(
-                        stringResource(
-                            if (st == SessionMenuStyle.FLOATING) R.string.session_menu_style_floating
-                            else R.string.session_menu_style_sheet,
-                        ),
-                    )
-                },
-            )
-        }
+    if (isTabletLayout() && settings.tabletSideRails) {
+        ToggleRow(stringResource(R.string.floating_handle_auto_hide), stringResource(R.string.floating_handle_auto_hide_desc),
+            settings.floatingHandleAutoHide) { v -> onUpdate { it.copy(floatingHandleAutoHide = v) } }
+    } else {
+        SessionMenuStylePicker(settings, onUpdate)
     }
     if (os == OsKind.WINDOWS) {
         ToggleRow(

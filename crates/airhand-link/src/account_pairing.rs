@@ -299,6 +299,22 @@ pub fn subscribe() -> watch::Receiver<Option<AccountLease>> {
     ACTIVE.subscribe()
 }
 
+/// A LAN listener may be ready before the tray or mobile login has published
+/// its first lease. Observe that publication without contacting the account
+/// service. A timeout never grants access or restores an expired lease.
+pub(crate) async fn wait_for_local_lease() {
+    if !required() || account_id().is_some() {
+        return;
+    }
+    wait_for_publication(subscribe(), REFRESH_TIMEOUT).await;
+}
+
+async fn wait_for_publication(mut rx: watch::Receiver<Option<AccountLease>>, limit: Duration) {
+    let _ = tokio::time::timeout(limit, rx.wait_for(|value| {
+        value.as_ref().and_then(AccountLease::account_id).is_some()
+    })).await;
+}
+
 pub(crate) fn active() -> Option<AccountLease> {
     ACTIVE.borrow().clone()
 }
@@ -349,6 +365,31 @@ mod tests {
                 .is_none()
         );
         assert!(PairingAttempt::prepare(None, None).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn lan_startup_waits_for_valid_publication_and_is_bounded() {
+        let (tx, rx) = watch::channel(None);
+        let mut fresh = lease("ab", "aa");
+        fresh.expires_at = now_ms() + 60_000;
+        let wait = wait_for_publication(rx, Duration::from_secs(1));
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("missing lease ended the wait"),
+            _ = tokio::task::yield_now() => {}
+        }
+        tx.send_replace(Some(lease("ab", "aa")));
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("expired lease ended the wait"),
+            _ = tokio::task::yield_now() => {}
+        }
+        tx.send_replace(Some(fresh));
+        tokio::time::timeout(Duration::from_millis(200), &mut wait).await.unwrap();
+        tx.send_replace(None);
+        tokio::time::timeout(Duration::from_millis(200),
+            wait_for_publication(tx.subscribe(), Duration::from_millis(5))).await.unwrap();
     }
 
     #[test]

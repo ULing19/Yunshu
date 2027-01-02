@@ -161,8 +161,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         if (needed.isNotEmpty()) runtime.launch(needed.toTypedArray()) else askProjection()
     }
 
-    val isWideShare = isTabletLayout() || isPhoneLandscape()
-    val shareMaxWidth = if (isWideShare) 1280.dp else ContentMaxWidth
+    val shareMaxWidth = if (isTabletLayout() || isPhoneLandscape()) 860.dp else ContentMaxWidth
     Box(
         modifier
             .fillMaxSize()
@@ -395,21 +394,8 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
         }
 
-        if (isWideShare) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Box(Modifier.weight(1.08f)) { hostMainSection() }
-                Box(Modifier.weight(0.92f)) { permissionsSection() }
-            }
-        } else {
-            hostMainSection()
-            permissionsSection()
-        }
+        hostMainSection()
+        permissionsSection()
     }
     }
 

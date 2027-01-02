@@ -277,6 +277,8 @@ async fn lan_guest_scenarios() {
         local_decision: true,
     });
     let gate = host.clone();
+    let restoring = Arc::new(Notify::new());
+    let incoming = restoring.clone();
     let listener = DirectListener::start(
         0,
         secure::hex(host.identity.public()),
@@ -286,9 +288,11 @@ async fn lan_guest_scenarios() {
         move |inc| {
             let gate = gate.clone();
             let ready = ready.clone();
+            let incoming = incoming.clone();
             async move {
+                incoming.notify_one();
                 let _ = serve(inc, &*gate, 4, 4, |admitted, _| {
-                    assert!(admitted.rotate_pairing_code_after_session);
+                    assert_eq!(admitted.rotate_pairing_code_after_session, admitted.admission == Admission::Paired);
                     GuestSession(ready)
                 })
                 .await;
@@ -296,6 +300,35 @@ async fn lan_guest_scenarios() {
         },
     ).unwrap();
     let target = format!("127.0.0.1:{}", listener.port());
+    // Model a saved controller reaching the new Windows agent before the tray
+    // publishes its login. No PIN, local approval or pairing-code rotation.
+    let owner = Identity::generate();
+    let original_code = host.pairing.state().code;
+    activate(Some("ab"));
+    let intro = secure::controller_intro("owner", "Android", Default::default(), false, vec![], false);
+    let (initiator, init) = secure::initiate(InitiatorParams {
+        code: airhand_proto::DIRECT_PAIRING_CODE,
+        me: &owner,
+        host_key: Some(*host.identity.public()),
+        pairing: None,
+        intro: &intro,
+    }).unwrap();
+    activate(None);
+    let restore = async {
+        restoring.notified().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        activate(Some("ab"));
+    };
+    let reconnect = async {
+        let dialed = dial_direct(&target, init).await.unwrap();
+        let mut session = establish_direct(&dialed.router, &dialed.conn, dialed.session_id, initiator).await.unwrap();
+        confirmed.notified().await;
+        session.control.0.finish().unwrap();
+    };
+    timeout(Duration::from_secs(3), async { tokio::join!(reconnect, restore) }).await.unwrap();
+    assert!(approval.borrow().is_none());
+    assert_eq!(host.pairing.state().code, original_code);
+
     let guest = Identity::generate();
     let offline = std::cell::Cell::new(false);
     let dial = async |pin: Option<&str>, saved: bool| {

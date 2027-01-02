@@ -241,6 +241,7 @@ data class Settings(
     val textEntry: TextEntry = TextEntry.SYSTEM,
     /** 会话内右侧/左侧浮动菜单圆钮静止后自动贴边收起为半透明小条，避免遮挡画面和误触 */
     val floatingHandleAutoHide: Boolean = true,
+    val tabletSideRails: Boolean = true,
     /** 远控悬浮球/悬浮条不透明度（百分比 25..100，默认 85） */
     val floatingHandleOpacity: Int = 85,
     /** 远控菜单展开风格：底部抽屉（SHEET）或可上下滚动的磨砂悬浮面板（FLOATING） */
@@ -339,6 +340,7 @@ data class Settings(
         .put("autoUseVirtualKeyboard", autoUseVirtualKeyboard)
         .put("textEntry", textEntry.id)
         .put("floatingHandleAutoHide", floatingHandleAutoHide)
+        .put("tabletSideRails", tabletSideRails)
         .put("floatingHandleOpacity", floatingHandleOpacity)
         .put("sessionMenuStyle", sessionMenuStyle.id)
         .put("tabletAutoPip", tabletAutoPip)
@@ -449,6 +451,7 @@ data class Settings(
                 autoUseVirtualKeyboard = o.optBoolean("autoUseVirtualKeyboard", d.autoUseVirtualKeyboard),
                 textEntry = TextEntry.of(o.optString("textEntry")),
                 floatingHandleAutoHide = o.optBoolean("floatingHandleAutoHide", d.floatingHandleAutoHide),
+                tabletSideRails = o.optBoolean("tabletSideRails", d.tabletSideRails),
                 floatingHandleOpacity = o.optInt("floatingHandleOpacity", d.floatingHandleOpacity)
                     .coerceIn(FLOAT_OPACITY_MIN, FLOAT_OPACITY_MAX),
                 sessionMenuStyle = SessionMenuStyle.of(o.optStringOrNull("sessionMenuStyle")),

@@ -1108,6 +1108,14 @@ where
                 .zip(proof)
                 .is_some_and(|(binding, proof)| lease.accepts(binding, proof))
     };
+    // A post-update agent can already accept LAN connections while the tray
+    // is restoring its account. Only wait for a pinned, proof-bearing peer.
+    // Read the current lease again and apply the same checks after the wait.
+    if lan && compatible && account_required && pattern == Pattern::Known
+        && binding.is_some() && proof.is_some()
+    {
+        account_pairing::wait_for_local_lease().await;
+    }
     let mut lease = account_pairing::active();
     // A guest's different account label can only skip a redundant refresh.
     // It never grants trust. A positive match still requires the session MAC.

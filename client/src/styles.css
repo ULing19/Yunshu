@@ -9101,54 +9101,22 @@ html[data-os="win"] .device-card-stage :is(.device-card-pin, .device-card-refres
   flex-shrink: 0;
 }
 
-/* 3. 设置页顶部 UU 风格个人账号卡 */
-.uu-profile-hero {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 14px 16px;
-  margin-bottom: 16px;
-  border-radius: 14px;
-  background: var(--surface-card);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
-}
-.uu-profile-hero-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1 1 200px;
-}
-.uu-profile-hero-avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+/* 3. iOS 设置页账号入口和返回导航 */
+.ios-account-link {
+  text-align: left;
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border: none;
+  background: transparent;
 }
-.uu-profile-hero-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+.ios-account-link:active {
+  background: var(--hover);
 }
-.uu-profile-hero-meta strong {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text);
+.os-ios .ios-account-back {
+  min-height: 44px;
+  padding-inline: 8px 12px;
 }
-.uu-profile-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.os-ios .account-hero-left {
+  flex-basis: 180px;
 }
 
 /* 4. 空设备列表 UU 引导卡片 */
@@ -9506,13 +9474,6 @@ html[data-os="win"] .device-card-stage:not(.has-preview) :is(.device-card-pin, .
   .device-card-tool-btn {
     width: 36px;
     height: 36px;
-  }
-  .uu-profile-hero {
-    padding: 12px 13px;
-  }
-  .uu-profile-hero-actions {
-    width: 100%;
-    justify-content: flex-end;
   }
 }
 

@@ -896,8 +896,8 @@
     <string name="webdav_need_url">Please enter a WebDAV URL first</string>
     <!-- High-refresh HUD, floating handle auto-hide, tablet PiP, Pro settings & shareable config text -->
     <string name="hud_display_hz">Display</string>
-    <string name="floating_handle_auto_hide">Auto-hide floating handle</string>
-    <string name="floating_handle_auto_hide_desc">Dock the floating menu handle flush to the screen edge after 3.5s idle to avoid blocking view or accidental taps</string>
+    <string name="floating_handle_auto_hide">Auto-hide remote controls</string>
+    <string name="floating_handle_auto_hide_desc">Collapse the floating button or sidebars after 3.5 seconds of inactivity. Tap the edge handles to expand.</string>
     <string name="tablet_auto_pip">Tablet auto Picture-in-Picture</string>
     <string name="tablet_auto_pip_desc">Automatically enter a floating PiP mini window when leaving a live session on tablets</string>
     <string name="pro_settings_title">Pro settings</string>
@@ -1052,8 +1052,8 @@
     <string name="drop_sending_failed">Transfer failed, check connection</string>
     <string name="drop_scandrop_not_connected">No device connected</string>
     <string name="drop_scandrop_open_pc">Open PC Quick Drop</string>
-    <string name="floating_handle_opacity">Floating ball &amp; menu opacity</string>
-    <string name="floating_handle_opacity_desc">Adjust opacity for the floating ball, quick pill, and expanded settings panel</string>
+    <string name="floating_handle_opacity">Remote controls &amp; menu opacity</string>
+    <string name="floating_handle_opacity_desc">Adjust opacity for the floating button, toolbars and expanded menus</string>
     <string name="session_menu_style">Remote menu style</string>
     <string name="session_menu_style_sheet">Bottom drawer (classic)</string>
     <string name="session_menu_style_floating">Floating card (scrollable)</string>
@@ -1081,7 +1081,7 @@
     <string name="transfer_notif_bg_connected">Transfer ready · %1$s (screenless)</string>
     <string name="transfer_notif_bg_standby">Standby for transfer · %1$s</string>
     <string name="drop_channel_bg_transfer">PC quick transfer</string>
-    <string name="cat_transfer_account">Transfer &amp; Account Sync</string>
+    <string name="cat_account">Account settings</string>
     <string name="qr_import_hint_private">Scan or paste a device pair code, ScanDrop room link, or Windows login QR</string>
     <string name="qr_host_unified_subtitle">Scan once to pair remote control and connect ScanDrop together</string>
     <string name="qr_host_unified_paired_subtitle">%1$d paired · Scan once to pair remote control and connect ScanDrop</string>
@@ -1184,6 +1184,7 @@
     <string name="account_add_account">Add another account</string>
     <string name="account_add_account_desc">Keep this account on the device and sign in to another one</string>
     <string name="account_add_failed">Could not prepare this account for switching</string>
+    <string name="account_other_accounts">Other accounts on this device</string>
     <string name="account_current">Current account</string>
     <string name="account_switched">Switched to %1$s</string>
     <string name="auth_saved_accounts_title">Accounts on this device</string>
@@ -1386,5 +1387,16 @@
     <string name="dp_root_movies">Movies</string>
     <string name="dp_root_music">Music</string>
     <string name="dp_root_dcim">DCIM</string>
+    <string name="tablet_side_rails">Tablet sidebars</string>
+    <string name="tablet_side_rails_desc">Collapse each side independently and drag the handles up or down. Turn off to use the floating button.</string>
+    <string name="tablet_remote_controls">Remote controls</string>
+    <string name="tablet_tools">Tools</string>
+    <string name="tablet_actions">Controls</string>
+    <string name="tablet_expand_rail">Expand %1$s sidebar</string>
+    <string name="tablet_collapse_rail">Collapse %1$s sidebar</string>
+    <string name="tablet_peripherals">Devices</string>
+    <string name="tablet_display">Display</string>
+    <string name="tablet_rotate">Rotate</string>
+    <string name="tablet_exit">Disconnect</string>
 </resources>
 

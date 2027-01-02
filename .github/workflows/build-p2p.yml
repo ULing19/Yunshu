@@ -12,7 +12,7 @@ on:
       version:
         description: "Version string: X.Y.Z for Stable (auto-update default) or X.Y.Z-rc.N for Pre-release"
         required: true
-        default: "0.12.9"
+        default: "0.12.10"
         type: string
       android_abis:
         description: "Android ABIs to compile (comma-separated)"
@@ -70,7 +70,7 @@ jobs:
       - name: Validate version format
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version || '0.12.8' }}
+          INPUT_VERSION: ${{ inputs.version || '0.12.10' }}
         run: |
           version="${INPUT_VERSION#v}"
           if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
@@ -676,6 +676,17 @@ jobs:
 
           - 修复桌面文件快传独立浮窗在浅色模式下背景过暗、文字和传输数量看不清的问题。
           - 浮窗与悬浮球跟随主窗口的浅色、深色或系统主题。打开浮窗时切换主题也能同步生效。
+          CHANGES
+          fi
+          if [ "$v" = 0.12.10 ]; then
+            cat >> notes.md <<'CHANGES'
+
+          ### 平板远控与账号设置
+
+          - Android 平板默认使用双侧工具栏。点顶部箭头可单独收起，拖动边缘把手可调整位置，轻点重新展开。可在「画面与声音」中切回悬浮球。
+          - Android 横屏共享页改为上下排列。Android 和 iOS 的账号管理移入独立页面，桌面设置移除重复的底部账号卡片。
+          - 局域网重连会短暂等待本机登录状态恢复，减少更新后同账号设备误弹配对码的情况。保留原有身份校验和访客审批。
+          - Windows 改进中英文系统下 USB 共享设备的故障识别，并将恢复操作限定在对应的虚拟 USB 设备上。
           CHANGES
           fi
           if [ "$v" = 0.12.8 ]; then

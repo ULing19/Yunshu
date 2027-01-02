@@ -1052,6 +1052,10 @@ impl ControllerService {
         {
             addrs.push(addr);
         }
+        if !addrs.is_empty() {
+            // Account restoration must not consume the LAN dial budget.
+            crate::account_pairing::wait_for_local_lease().await;
+        }
         let until = TokioInstant::now() + LAN_DIAL_BUDGET;
         self.try_direct_candidates(addrs, opts, None, Some(saved_host_key), until)
             .await
@@ -1344,6 +1348,9 @@ impl ControllerService {
             && opts.host_key.as_deref().and_then(secure::unhex32).is_some()
             && opts.pairing.as_deref().is_none_or(|pin| pin.trim().is_empty());
         let attempt = if local {
+            if handoff {
+                crate::account_pairing::wait_for_local_lease().await;
+            }
             None
         } else {
             crate::account_pairing::PairingAttempt::prepare(

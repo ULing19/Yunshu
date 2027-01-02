@@ -888,10 +888,10 @@
     <string name="webdav_failed">WebDAV 同步失败：%1$s</string>
     <string name="webdav_select_one_scope">请至少勾选一项要恢复或同步的内容</string>
     <string name="webdav_need_url">请先填写 WebDAV 地址</string>
-    <!-- 高刷显示、悬浮球贴边自动隐藏、平板小窗、专业设置与配置文本分享 -->
+    <!-- 高刷显示、远控工具自动收起、平板小窗、专业设置与配置文本分享 -->
     <string name="hud_display_hz">屏幕刷新率</string>
-    <string name="floating_handle_auto_hide">悬浮球贴边自动隐藏</string>
-    <string name="floating_handle_auto_hide_desc">空闲 3.5 秒后自动收起为贴边细条，不遮挡画面也不易误触；轻点或拖动即可唤出</string>
+    <string name="floating_handle_auto_hide">远控工具自动收起</string>
+    <string name="floating_handle_auto_hide_desc">空闲 3.5 秒后将悬浮球或两侧工具栏收至屏幕边缘，轻点把手展开</string>
     <string name="tablet_auto_pip">平板退后台自动进入小窗</string>
     <string name="tablet_auto_pip_desc">平板端直接返回桌面或切应用时自动缩为系统画中画（PiP）小窗，点按恢复全屏</string>
     <string name="pro_settings_title">专业设置</string>
@@ -1046,8 +1046,8 @@
     <string name="drop_sending_failed">发送失败，请确认连接状态</string>
     <string name="drop_scandrop_not_connected">尚未连接设备</string>
     <string name="drop_scandrop_open_pc">打开电脑文件快传</string>
-    <string name="floating_handle_opacity">悬浮球与菜单透明度</string>
-    <string name="floating_handle_opacity_desc">统一调节远控悬浮球、展开胶囊与设置菜单面板的透明度</string>
+    <string name="floating_handle_opacity">远控工具与菜单透明度</string>
+    <string name="floating_handle_opacity_desc">调节悬浮球、快捷栏和展开菜单的透明度</string>
     <string name="session_menu_style">远控菜单展开风格</string>
     <string name="session_menu_style_sheet">底部抽屉（经典）</string>
     <string name="session_menu_style_floating">悬浮卡片（可上下滚动）</string>
@@ -1075,7 +1075,7 @@
     <string name="transfer_notif_bg_connected">免远控传文件已就绪 · %1$s</string>
     <string name="transfer_notif_bg_standby">免远控传文件待命 · %1$s</string>
     <string name="drop_channel_bg_transfer">免远控直传</string>
-    <string name="cat_transfer_account">传文件与账号同步</string>
+    <string name="cat_account">账号设置</string>
     <string name="qr_import_hint_private">支持扫描或粘贴设备配对码、文件快传房间链接或电脑端登录二维码</string>
     <string name="qr_host_unified_subtitle">对方扫一次即可同时配对本机远程控制并连入 ScanDrop 文件快传</string>
     <string name="qr_host_unified_paired_subtitle">已配对 %1$d 台 · 扫一次即可配对远程控制并连入文件快传</string>
@@ -1178,6 +1178,7 @@
     <string name="account_add_account">添加其他账号</string>
     <string name="account_add_account_desc">保留此设备上的当前账号，并登录另一个账号</string>
     <string name="account_add_failed">无法准备切换账号，请重试</string>
+    <string name="account_other_accounts">此设备上的其他账号</string>
     <string name="account_current">当前账号</string>
     <string name="account_switched">已切换到 %1$s</string>
     <string name="auth_saved_accounts_title">此设备上的账号</string>
@@ -1380,5 +1381,16 @@
     <string name="dp_root_movies">影片</string>
     <string name="dp_root_music">音乐</string>
     <string name="dp_root_dcim">相册</string>
+    <string name="tablet_side_rails">平板双侧工具栏</string>
+    <string name="tablet_side_rails_desc">两侧可独立收起，拖动边缘把手可上下移动。关闭后使用悬浮球。</string>
+    <string name="tablet_remote_controls">远控操作</string>
+    <string name="tablet_tools">工具</string>
+    <string name="tablet_actions">操作</string>
+    <string name="tablet_expand_rail">展开%1$s栏</string>
+    <string name="tablet_collapse_rail">收起%1$s栏</string>
+    <string name="tablet_peripherals">外设</string>
+    <string name="tablet_display">显示</string>
+    <string name="tablet_rotate">旋转屏幕</string>
+    <string name="tablet_exit">退出远控</string>
 </resources>
 

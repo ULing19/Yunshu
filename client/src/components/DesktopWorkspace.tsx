@@ -1438,25 +1438,6 @@ function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
                   </button>
                 ))}
               </nav>
-
-              {accountMode && account?.loggedIn && hasSync && (
-                <button
-                  type="button"
-                  className="ds-rail-account"
-                  onClick={() => {
-                    setSearchQuery("");
-                    store.setSettingsSection("sync");
-                  }}
-                >
-                  <span className="ws-account-avatar">
-                    <IconShield size={13} />
-                  </span>
-                  <div className="ds-rail-account-meta">
-                    <strong className="mono ellipsis">{maskedPhone || t("settings.tab.account")}</strong>
-                    <span className="ellipsis">{app?.hostname || t("settings.tab.account")}</span>
-                  </div>
-                </button>
-              )}
             </aside>
 
             <main className="ds-settings-main">
@@ -1508,14 +1489,40 @@ function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
     );
   }
 
+  if (accountMode && activeSection === "sync") {
+    return (
+      <PageShell
+        key="account"
+        title={t("settings.tab.account")}
+        leadingAction={
+          <button type="button" className="btn btn-tonal ios-account-back" onClick={() => store.setSettingsSection("general")}>
+            <IconChevron size={16} style={{ transform: "rotate(90deg)" }} />
+            {t("action.back")}
+          </button>
+        }
+      >
+        <div className="st-settings-wrap">
+          <SyncSettingsTab />
+        </div>
+      </PageShell>
+    );
+  }
+
+  const settingsTabs = accountMode ? tabs.filter((tab) => tab.id !== "sync") : tabs;
   return (
     <PageShell
       title={t("settings.title")}
       leadingAction={leadingAction}
+      actions={accountMode && account?.loggedIn && (
+        <button type="button" className="btn btn-sm btn-tonal" onClick={() => void scanAndApplyIosQr()}>
+          <IconQr size={14} />
+          <span>{t("qr.scanLoginPc")}</span>
+        </button>
+      )}
       subnav={
-        tabs.length > 1 ? (
+        settingsTabs.length > 1 ? (
           <div className="ws-subtabs" role="tablist" aria-label={t("settings.title")}>
-            {tabs.map((tab) => (
+            {settingsTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
@@ -1534,43 +1541,20 @@ function SettingsPage({ leadingAction }: { leadingAction?: ReactNode }) {
       }
     >
       <div className="st-settings-wrap">
-        {accountMode && account?.loggedIn && (
-          <section className="uu-profile-hero" aria-label={t("settings.tab.account")}>
-            <div className="uu-profile-hero-left">
-              <span className="uu-profile-hero-avatar">
-                <IconShield size={20} />
-              </span>
-              <div className="uu-profile-hero-meta">
-                <strong className="mono ellipsis">{maskedPhone}</strong>
-                <span className="muted small">
-                  {t("settings.tab.account")}
-                  {app?.hostname ? ` · ${app.hostname}` : ""}
-                </span>
-              </div>
-            </div>
-            <div className="uu-profile-hero-actions">
-              <button
-                type="button"
-                className="btn btn-sm btn-tonal"
-                onClick={() => void scanAndApplyIosQr()}
-              >
-                <IconQr size={14} />
-                <span>{t("qr.scanLoginPc")}</span>
-              </button>
-              {activeSection !== "sync" && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => store.setSettingsSection("sync")}
-                >
-                  <span>{t("settings.tab.account")}</span>
-                </button>
-              )}
-            </div>
-          </section>
-        )}
         {activeSection === "general" && (
           <div className="st-stack">
+            {accountMode && hasSync && (
+              <div className="st-card">
+                <button type="button" className="st-row ios-account-link" onClick={() => store.setSettingsSection("sync")}>
+                  <IconShield size={20} />
+                  <span className="st-row-main">
+                    <span className="st-row-title">{t("settings.tab.account")}</span>
+                    {account?.loggedIn && maskedPhone && <span className="st-row-hint mono ellipsis">{maskedPhone}</span>}
+                  </span>
+                  <IconChevron size={16} style={{ transform: "rotate(-90deg)" }} />
+                </button>
+              </div>
+            )}
             {update?.enabled && api.updates && (
               <section className="st-section">
                 <div className="st-section-title">{t("settings.tab.updates")}</div>

@@ -123,6 +123,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -190,8 +191,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 一级设置分类（精简规整为 5 大清晰分组，零冗余且不丢失任何功能） */
 private enum class SettingsCategory {
+    ACCOUNT,
     CONNECTION,
     DISPLAY_AUDIO,
     INPUT,
@@ -199,7 +200,7 @@ private enum class SettingsCategory {
     ABOUT,
 }
 
-/** "设置"页：5 大清晰分类导航 + 二级详情页，所有设置保存在应用私有目录里 */
+/** 手机使用二级页面，平板和横屏手机共用左侧分类、右侧详情。 */
 @Composable
 fun SettingsTab(
     modifier: Modifier,
@@ -211,7 +212,8 @@ fun SettingsTab(
     val scope = rememberCoroutineScope()
     val s by app.settings.flow.collectAsState()
     val account by app.account.state.collectAsState()
-    val accountMode = BuildConfig.AUTH_URL.isNotBlank()
+    val accountMode = account.enabled
+    val signedIn = accountMode && account.loggedIn
     val server by app.controller.server.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val transferHistory by TransferHistory.items.collectAsState()
@@ -219,7 +221,8 @@ fun SettingsTab(
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
     val crashes by CrashLog.summary.collectAsState()
     val update by app.updater.state.collectAsState()
-    var category by remember { mutableStateOf<SettingsCategory?>(null) }
+    var category by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var beforeAccount by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
     val syncScope = app.account.syncScope
     var webdavBusy by remember(syncScope) { mutableStateOf(false) }
@@ -247,19 +250,25 @@ fun SettingsTab(
         val err = onScannedInvite(inv)
         if (err != null) scope.launch { snackbar.showSnackbar(err) }
     }
-    val phoneLandscape = isPhoneLandscape()
-    val isWideSettings = isTabletLayout() || phoneLandscape
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    BackHandler(enabled = !isWideSettings && category != null) { category = null }
-    LaunchedEffect(category, isWideSettings, webdavExpanded, syncScope) {
-        val activeCat = category ?: if (isWideSettings) SettingsCategory.CONNECTION else null
-        if (activeCat == SettingsCategory.TRANSFER_SYNC && accountMode && account.loggedIn) {
+    val isWideSettings = isTabletLayout() || (isPhoneLandscape() && LocalConfiguration.current.screenWidthDp >= 600)
+    val accountOpen = category == SettingsCategory.ACCOUNT && signedIn
+    BackHandler(enabled = category != null && (!isWideSettings || accountOpen)) {
+        category = if (isWideSettings) beforeAccount else null
+    }
+    LaunchedEffect(accountOpen, syncScope) {
+        if (accountOpen) {
             sessionsBusy = true
-            withContext(Dispatchers.IO) { app.account.listSessions() }
-                .onSuccess { loggedSessions = it }
-            sessionsBusy = false
+            try {
+                withContext(Dispatchers.IO) { app.account.listSessions() }
+                    .onSuccess { loggedSessions = it }
+            } finally {
+                sessionsBusy = false
+            }
         }
-        if (activeCat == SettingsCategory.TRANSFER_SYNC && (accountMode || (webdavExpanded && s.webdavUrl.isNotBlank())) && webdavProfiles.isEmpty()) {
+    }
+    val webdavOpen = !accountMode && category == SettingsCategory.TRANSFER_SYNC && webdavExpanded && s.webdavUrl.isNotBlank()
+    LaunchedEffect(accountOpen, webdavOpen, syncScope) {
+        if ((accountOpen || webdavOpen) && webdavProfiles.isEmpty()) {
             withContext(Dispatchers.IO) {
                 WebDavSync.ensureProfileId(app)
                 WebDavSync.testConnection(app.settings.value)
@@ -286,18 +295,13 @@ fun SettingsTab(
     }
     val displaySummary = "${themeModeName(s.themeMode)} · ${presetName(Preset.of(s.preset))} · ${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText}"
     val inputSummary = "${touchModeName(s.touchMode)} · ${stringResource(R.string.auto_show_keyboard)} $keyboardLabel"
-    val syncSummary = if (accountMode) {
-        buildList {
-            if (account.phone.isNotBlank()) add(AccountManager.maskPhone(account.phone))
-            add(stringResource(R.string.account_sync_title))
-        }.joinToString(" · ")
-    } else {
-        buildList {
-            if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
-            if (s.webdavUrl.isNotBlank()) add("WebDAV")
-            if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
-        }.joinToString(" · ")
-    }
+    val transferTitle = stringResource(if (accountMode) R.string.tab_transfer else R.string.cat_transfer_sync)
+    val transferIcon = if (accountMode) Icons.AutoMirrored.Outlined.Send else Icons.Outlined.CloudSync
+    val transferSummary = buildList {
+        if (!addressesLocked && s.scandropUrl.isNotBlank()) add("ScanDrop")
+        if (!accountMode && s.webdavUrl.isNotBlank()) add("WebDAV")
+        if (isEmpty()) add(stringResource(R.string.transfer_float_menu))
+    }.joinToString(" · ")
     val aboutSummary = if (app.updater.enabled && update is UpdateState.Available) {
         Messages.update(ctx, update)
     } else if (crashes.count > 0) {
@@ -306,16 +310,36 @@ fun SettingsTab(
         "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
     }
 
-    val detailTitle: @Composable (SettingsCategory) -> String = { cat ->
-        stringResource(
-            when (cat) {
-                SettingsCategory.CONNECTION -> R.string.cat_connection
-                SettingsCategory.DISPLAY_AUDIO -> R.string.cat_display_audio
-                SettingsCategory.INPUT -> R.string.cat_input_keys
-                SettingsCategory.TRANSFER_SYNC -> if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync
-                SettingsCategory.ABOUT -> R.string.cat_about_data
+    val profileEntry: @Composable () -> Unit = {
+        SettingsProfileCard(
+            icon = if (signedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
+            title = if (signedIn) stringResource(R.string.cat_account) else app.settings.deviceName(),
+            summary = when {
+                !signedIn -> stringResource(R.string.clear_devices_desc, devices.size)
+                isWideSettings && accountOpen -> app.settings.deviceName()
+                else -> AccountManager.maskPhone(account.phone).ifBlank { app.settings.deviceName() }
             },
-        )
+            compact = isWideSettings,
+            selected = isWideSettings && accountOpen,
+        ) {
+            if (signedIn) {
+                if (category != SettingsCategory.ACCOUNT) beforeAccount = category
+                category = SettingsCategory.ACCOUNT
+            } else {
+                category = SettingsCategory.CONNECTION
+            }
+        }
+    }
+
+    val detailTitle: @Composable (SettingsCategory) -> String = { cat ->
+        when (cat) {
+            SettingsCategory.ACCOUNT -> stringResource(R.string.cat_account)
+            SettingsCategory.CONNECTION -> stringResource(R.string.cat_connection)
+            SettingsCategory.DISPLAY_AUDIO -> stringResource(R.string.cat_display_audio)
+            SettingsCategory.INPUT -> stringResource(R.string.cat_input_keys)
+            SettingsCategory.TRANSFER_SYNC -> transferTitle
+            SettingsCategory.ABOUT -> stringResource(R.string.cat_about_data)
+        }
     }
 
     val renderDetail: @Composable (SettingsCategory) -> Unit = { current ->
@@ -350,7 +374,15 @@ fun SettingsTab(
                             stringResource(R.string.floating_handle_opacity),
                             stringResource(R.string.percent, s.floatingHandleOpacity),
                         ) { dialog = "floatOpacity" }
-                        Item(
+                        if (isTabletLayout()) {
+                            Toggle(
+                                Icons.Outlined.Tune,
+                                stringResource(R.string.tablet_side_rails),
+                                stringResource(R.string.tablet_side_rails_desc),
+                                s.tabletSideRails,
+                            ) { v -> app.updateSettings { it.copy(tabletSideRails = v) } }
+                        }
+                        if (!isTabletLayout() || !s.tabletSideRails) Item(
                             Icons.Outlined.Smartphone,
                             stringResource(R.string.session_menu_style),
                             stringResource(
@@ -412,152 +444,26 @@ fun SettingsTab(
                         }
                     }
                 }
-                SettingsCategory.TRANSFER_SYNC -> {
-                    SectionTitle(stringResource(R.string.cat_drop))
-                    SettingsGroupCard {
-                        Toggle(
-                            Icons.Outlined.PhotoCamera,
-                            stringResource(R.string.transfer_float_menu),
-                            stringResource(R.string.transfer_float_menu_desc),
-                            s.transferFloatMenu,
-                        ) { v ->
-                            app.updateSettings { it.copy(transferFloatMenu = v) }
-                        }
-                        Toggle(
-                            Icons.Outlined.NotificationsActive,
-                            stringResource(R.string.transfer_notif_pin),
-                            stringResource(R.string.transfer_notif_pin_desc),
-                            s.transferNotificationPinned,
-                        ) { v ->
-                            app.updateSettings { it.copy(transferNotificationPinned = v) }
-                        }
-                        Toggle(
-                            Icons.AutoMirrored.Outlined.Send,
-                            stringResource(R.string.quick_transfer_bg_title),
-                            stringResource(R.string.quick_transfer_bg_desc),
-                            s.quickTransferBackground,
-                        ) { v ->
-                            app.updateSettings { it.copy(quickTransferBackground = v) }
-                        }
-                        if (s.quickTransferBackground) {
-                            val selectedDev = devices.firstOrNull { it.code == s.quickTransferTargetCode }
-                            val resolved = app.backgroundTransfer.resolveTarget(s, devices)
-                            val targetDesc = when {
-                                selectedDev != null -> "${selectedDev.title().ifBlank { Code.format(selectedDev.code) }} (${Code.format(selectedDev.code)})"
-                                resolved != null -> "${stringResource(R.string.quick_transfer_target_auto)} · ${resolved.title().ifBlank { Code.format(resolved.code) }}"
-                                else -> stringResource(R.string.quick_transfer_target_none)
-                            }
-                            Item(
-                                Icons.Outlined.Computer,
-                                stringResource(R.string.quick_transfer_target_title),
-                                targetDesc,
-                            ) { dialog = "quickTransferTarget" }
-                        }
-                        Toggle(
-                            Icons.Outlined.PhotoLibrary,
-                            stringResource(R.string.drop_original_quality),
-                            stringResource(R.string.drop_original_quality_desc),
-                            s.dropOriginalQuality,
-                        ) { v ->
-                            app.updateSettings { it.copy(dropOriginalQuality = v) }
-                        }
-                        Toggle(
-                            Icons.Outlined.ContentPaste,
-                            stringResource(R.string.drop_auto_paste),
-                            stringResource(R.string.drop_auto_paste_desc),
-                            s.dropAutoPaste,
-                        ) { v ->
-                            app.updateSettings { it.copy(dropAutoPaste = v) }
-                        }
-                        Toggle(
-                            Icons.Outlined.CloudDownload,
-                            stringResource(R.string.drop_auto_accept),
-                            stringResource(R.string.drop_auto_accept_desc),
-                            s.dropAutoAccept,
-                        ) { v ->
-                            app.updateSettings { it.copy(dropAutoAccept = v) }
-                        }
-                        Toggle(
-                            Icons.Outlined.CloudDownload,
-                            stringResource(R.string.transfer_enable_clip_file_sync),
-                            stringResource(R.string.transfer_enable_clip_file_sync_desc),
-                            s.enableClipboardFileSync,
-                        ) { v ->
-                            app.updateSettings { it.copy(enableClipboardFileSync = v) }
-                        }
-                        Toggle(
-                            Icons.Outlined.Link,
-                            stringResource(R.string.transfer_enable_text_link_send),
-                            stringResource(R.string.transfer_enable_text_link_send_desc),
-                            s.enableTextLinkSend,
-                        ) { v ->
-                            app.updateSettings { it.copy(enableTextLinkSend = v) }
-                        }
-                        Toggle(
-                            Icons.Outlined.ContentPaste,
-                            stringResource(R.string.transfer_enable_clip_sync),
-                            stringResource(R.string.transfer_enable_clip_sync_desc),
-                            s.enableClipboardSync,
-                        ) { v ->
-                            app.updateSettings { it.copy(enableClipboardSync = v) }
-                        }
-                    }
-
-                    if (!BuildConfig.LOCK_SERVERS) {
-                        SectionTitle("ScanDrop")
-                        SettingsGroupCard {
-                            Item(
-                                Icons.Outlined.Link,
-                                stringResource(R.string.qr_scandrop_url),
-                                s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
-                            ) { dialog = "scandropUrl" }
-                            Item(
-                                Icons.Outlined.QrCode2,
-                                stringResource(R.string.qr_scandrop_share),
-                                enabled = s.scandropUrl.isNotBlank(),
-                            ) {
-                                if (s.scandropUrl.isBlank()) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
-                                } else {
-                                    dialog = "scandropQrShare"
-                                }
-                            }
-                            Item(
-                                Icons.Outlined.QrCodeScanner,
-                                stringResource(R.string.qr_scandrop_import),
-                            ) { dialog = "scandropQrImport" }
-                        }
-                    }
-
-                    if (!BuildConfig.LOCK_SERVERS && !accountMode) {
-                        SectionTitle(stringResource(R.string.share_cfg_title))
-                        SettingsGroupCard {
-                            Item(
-                                Icons.Outlined.Share,
-                                stringResource(R.string.share_cfg_title),
-                                stringResource(R.string.share_cfg_desc),
-                            ) { dialog = "shareConfig" }
-                        }
-                    }
-
-                    if (accountMode) {
+                SettingsCategory.ACCOUNT -> {
+                    if (signedIn) {
                         SectionTitle(stringResource(R.string.account_section_title))
                         SettingsGroupCard {
                             Item(
                                 Icons.Outlined.VerifiedUser,
-                                AccountManager.maskPhone(account.phone).ifBlank { "—" },
+                                AccountManager.maskPhone(account.phone).ifBlank { account.userId.take(16).ifBlank { "—" } },
                                 stringResource(
                                     if (account.offlineGrace) R.string.account_status_offline_grace
                                     else R.string.account_status_verified,
                                 ),
-                            ) {}
-                            if (account.savedAccounts.size > 1) {
+                            )
+                            val otherAccounts = account.savedAccounts.filterNot { it.active }
+                            if (otherAccounts.isNotEmpty()) {
                                 Text(
-                                    stringResource(R.string.auth_saved_accounts_title),
+                                    stringResource(R.string.account_other_accounts),
                                     style = MaterialTheme.typography.titleSmall,
                                     modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
                                 )
-                                account.savedAccounts.forEach { saved ->
+                                otherAccounts.forEach { saved ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -574,45 +480,38 @@ fun SettingsTab(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (saved.active) {
-                                            Text(
-                                                stringResource(R.string.account_current),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                        } else {
-                                            TextButton(
-                                                enabled = switchingAccount == null,
-                                                onClick = {
-                                                    scope.launch {
-                                                        switchingAccount = saved.userId
-                                                        withContext(Dispatchers.IO) {
-                                                            app.account.switchSavedAccount(saved.userId)
-                                                        }.onSuccess { next ->
-                                                            app.onAccountLoggedIn()
-                                                            snackbar.showSnackbar(
-                                                                ctx.getString(
-                                                                    R.string.account_switched,
-                                                                    AccountManager.maskPhone(next.phone),
-                                                                ),
-                                                            )
-                                                        }.onFailure { e ->
-                                                            snackbar.showSnackbar(
-                                                                AccountManager.formatError(ctx, e.message),
-                                                            )
-                                                        }
-                                                        switchingAccount = null
+                                        TextButton(
+                                            enabled = switchingAccount == null,
+                                            onClick = {
+                                                scope.launch {
+                                                    switchingAccount = saved.userId
+                                                    val result = withContext(Dispatchers.IO) {
+                                                        app.account.switchSavedAccount(saved.userId)
                                                     }
+                                                    switchingAccount = null
+                                                    result.onSuccess { next ->
+                                                        app.onAccountLoggedIn()
+                                                        snackbar.showSnackbar(
+                                                            ctx.getString(
+                                                                R.string.account_switched,
+                                                                AccountManager.maskPhone(next.phone),
+                                                            ),
+                                                        )
+                                                    }.onFailure { e ->
+                                                        snackbar.showSnackbar(
+                                                            AccountManager.formatError(ctx, e.message),
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Text(
+                                                if (switchingAccount == saved.userId) {
+                                                    stringResource(R.string.connecting)
+                                                } else {
+                                                    stringResource(R.string.auth_switch_account)
                                                 },
-                                            ) {
-                                                Text(
-                                                    if (switchingAccount == saved.userId) {
-                                                        stringResource(R.string.connecting)
-                                                    } else {
-                                                        stringResource(R.string.auth_switch_account)
-                                                    },
-                                                )
-                                            }
+                                            )
                                         }
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -682,7 +581,7 @@ fun SettingsTab(
                                         "macos" -> "macOS"
                                         "ios" -> "iOS"
                                         "linux" -> "Linux"
-                                        else -> sess.platform.ifBlank { "Device" }
+                                        else -> sess.platform.ifBlank { stringResource(R.string.unknown_device) }
                                     }
                                     val timeDesc = if (sess.lastSeenAt > 0L) {
                                         stringResource(R.string.account_sessions_last_active, Messages.ago(ctx, sess.lastSeenAt * 1000L))
@@ -908,231 +807,361 @@ fun SettingsTab(
                                 },
                             )
                         }
-                    } else {
-                    SectionTitle(stringResource(R.string.cat_cloud_sync))
-                    val onText = stringResource(R.string.on)
-                    val offText = stringResource(R.string.off)
-                    val davSummary = if (s.webdavUrl.isBlank()) {
-                        stringResource(R.string.webdav_not_configured)
-                    } else {
-                        val last = if (s.webdavLastSyncAt > 0L) Messages.ago(ctx, s.webdavLastSyncAt) else stringResource(R.string.webdav_never_synced)
-                        stringResource(R.string.webdav_configured_summary, if (s.webdavAutoSync) onText else offText, last)
                     }
+                }
+                SettingsCategory.TRANSFER_SYNC -> {
+                    SectionTitle(stringResource(R.string.cat_drop))
                     SettingsGroupCard {
-                        Item(
-                            if (webdavExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            stringResource(R.string.cat_cloud_sync),
-                            davSummary,
-                        ) { webdavExpanded = !webdavExpanded }
+                        Toggle(
+                            Icons.Outlined.PhotoCamera,
+                            stringResource(R.string.transfer_float_menu),
+                            stringResource(R.string.transfer_float_menu_desc),
+                            s.transferFloatMenu,
+                        ) { v ->
+                            app.updateSettings { it.copy(transferFloatMenu = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.NotificationsActive,
+                            stringResource(R.string.transfer_notif_pin),
+                            stringResource(R.string.transfer_notif_pin_desc),
+                            s.transferNotificationPinned,
+                        ) { v ->
+                            app.updateSettings { it.copy(transferNotificationPinned = v) }
+                        }
+                        Toggle(
+                            Icons.AutoMirrored.Outlined.Send,
+                            stringResource(R.string.quick_transfer_bg_title),
+                            stringResource(R.string.quick_transfer_bg_desc),
+                            s.quickTransferBackground,
+                        ) { v ->
+                            app.updateSettings { it.copy(quickTransferBackground = v) }
+                        }
+                        if (s.quickTransferBackground) {
+                            val selectedDev = devices.firstOrNull { it.code == s.quickTransferTargetCode }
+                            val resolved = app.backgroundTransfer.resolveTarget(s, devices)
+                            val targetDesc = when {
+                                selectedDev != null -> "${selectedDev.title().ifBlank { Code.format(selectedDev.code) }} (${Code.format(selectedDev.code)})"
+                                resolved != null -> "${stringResource(R.string.quick_transfer_target_auto)} · ${resolved.title().ifBlank { Code.format(resolved.code) }}"
+                                else -> stringResource(R.string.quick_transfer_target_none)
+                            }
+                            Item(
+                                Icons.Outlined.Computer,
+                                stringResource(R.string.quick_transfer_target_title),
+                                targetDesc,
+                            ) { dialog = "quickTransferTarget" }
+                        }
+                        Toggle(
+                            Icons.Outlined.PhotoLibrary,
+                            stringResource(R.string.drop_original_quality),
+                            stringResource(R.string.drop_original_quality_desc),
+                            s.dropOriginalQuality,
+                        ) { v ->
+                            app.updateSettings { it.copy(dropOriginalQuality = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.ContentPaste,
+                            stringResource(R.string.drop_auto_paste),
+                            stringResource(R.string.drop_auto_paste_desc),
+                            s.dropAutoPaste,
+                        ) { v ->
+                            app.updateSettings { it.copy(dropAutoPaste = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.CloudDownload,
+                            stringResource(R.string.drop_auto_accept),
+                            stringResource(R.string.drop_auto_accept_desc),
+                            s.dropAutoAccept,
+                        ) { v ->
+                            app.updateSettings { it.copy(dropAutoAccept = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.CloudDownload,
+                            stringResource(R.string.transfer_enable_clip_file_sync),
+                            stringResource(R.string.transfer_enable_clip_file_sync_desc),
+                            s.enableClipboardFileSync,
+                        ) { v ->
+                            app.updateSettings { it.copy(enableClipboardFileSync = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.Link,
+                            stringResource(R.string.transfer_enable_text_link_send),
+                            stringResource(R.string.transfer_enable_text_link_send_desc),
+                            s.enableTextLinkSend,
+                        ) { v ->
+                            app.updateSettings { it.copy(enableTextLinkSend = v) }
+                        }
+                        Toggle(
+                            Icons.Outlined.ContentPaste,
+                            stringResource(R.string.transfer_enable_clip_sync),
+                            stringResource(R.string.transfer_enable_clip_sync_desc),
+                            s.enableClipboardSync,
+                        ) { v ->
+                            app.updateSettings { it.copy(enableClipboardSync = v) }
+                        }
                     }
-                    if (webdavExpanded) {
-                        SectionTitle(stringResource(R.string.webdav_section_server))
+
+                    if (!BuildConfig.LOCK_SERVERS) {
+                        SectionTitle("ScanDrop")
                         SettingsGroupCard {
                             Item(
                                 Icons.Outlined.Link,
-                                stringResource(R.string.webdav_url),
-                                s.webdavUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
-                            ) { dialog = "webdavUrl" }
-                            Item(
-                                Icons.Outlined.Person,
-                                stringResource(R.string.webdav_user),
-                                s.webdavUser.ifBlank { stringResource(R.string.webdav_url_empty) },
-                            ) { dialog = "webdavUser" }
-                            Item(
-                                Icons.Outlined.Lock,
-                                stringResource(R.string.webdav_password),
-                                if (s.webdavPassword.isNotEmpty()) stringResource(R.string.webdav_password_saved) else stringResource(R.string.webdav_url_empty),
-                            ) { dialog = "webdavPassword" }
-                            Item(
-                                Icons.Outlined.Description,
-                                stringResource(R.string.webdav_remote_file),
-                                s.webdavRemoteFile.ifBlank { WebDavSync.DEFAULT_REMOTE_FILE },
-                            ) { dialog = "webdavRemoteFile" }
+                                stringResource(R.string.qr_scandrop_url),
+                                s.scandropUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
+                            ) { dialog = "scandropUrl" }
                             Item(
                                 Icons.Outlined.QrCode2,
-                                stringResource(R.string.qr_webdav_share),
-                                enabled = s.webdavUrl.isNotBlank(),
-                            ) { dialog = "webdavQrShare" }
+                                stringResource(R.string.qr_scandrop_share),
+                                enabled = s.scandropUrl.isNotBlank(),
+                            ) {
+                                if (s.scandropUrl.isBlank()) {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.qr_scandrop_need_url)) }
+                                } else {
+                                    dialog = "scandropQrShare"
+                                }
+                            }
                             Item(
                                 Icons.Outlined.QrCodeScanner,
-                                stringResource(R.string.qr_webdav_import),
-                            ) { dialog = "webdavQrImport" }
-                            Toggle(
-                                Icons.Outlined.Sync,
-                                stringResource(R.string.webdav_auto_sync),
-                                stringResource(R.string.webdav_auto_sync_desc),
-                                s.webdavAutoSync,
-                            ) { v ->
-                                app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
-                                if (v && s.webdavUrl.isNotBlank()) app.scheduleWebDavAutoSync(500L)
-                            }
-                            Item(
-                                Icons.Outlined.Schedule,
-                                stringResource(R.string.webdav_auto_sync_interval),
-                                webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
-                                enabled = s.webdavAutoSync,
-                            ) { dialog = "webdavInterval" }
-                            Item(
-                                Icons.Outlined.History,
-                                stringResource(R.string.webdav_backup_retention),
-                                stringResource(R.string.webdav_backup_retention_value, s.webdavBackupRetention),
-                            ) { dialog = "webdavRetention" }
-                        }
-
-                        SectionTitle(stringResource(R.string.webdav_section_scope))
-                        val sourceLabel = if (s.webdavSourceProfile == WebDavSync.SOURCE_ALL) {
-                            stringResource(R.string.webdav_source_all)
-                        } else {
-                            webdavProfiles.firstOrNull { it.profileId == s.webdavSourceProfile }?.let {
-                                stringResource(R.string.webdav_source_profile_item, it.deviceName, it.platform, it.deviceCount)
-                            } ?: s.webdavSourceProfile
-                        }
-                        SettingsGroupCard {
-                            Item(Icons.Outlined.Devices, stringResource(R.string.webdav_source_profile), sourceLabel) {
-                                dialog = "webdavSource"
-                            }
-                            if (webdavBackups.isNotEmpty()) {
-                                val versionLabel = webdavSelectedBackup?.let { sel ->
-                                    webdavBackups.firstOrNull { it.fileName == sel }?.let { b ->
-                                        stringResource(
-                                            R.string.webdav_version_item,
-                                            Messages.ago(ctx, b.createdAt),
-                                            b.deviceName.ifBlank { b.platform.ifBlank { "—" } },
-                                            b.profileCount,
-                                        )
-                                    }
-                                } ?: stringResource(R.string.webdav_version_latest)
-                                Item(Icons.Outlined.Restore, stringResource(R.string.webdav_restore_version), versionLabel) {
-                                    dialog = "webdavBackupVersion"
-                                }
-                            }
-                            CheckRow(
-                                Icons.Outlined.Devices,
-                                stringResource(R.string.webdav_sync_devices),
-                                stringResource(R.string.webdav_sync_devices_desc),
-                                s.webdavSyncDevices,
-                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
-                            if (!BuildConfig.LOCK_SERVERS) {
-                                CheckRow(
-                                    Icons.Outlined.Dns,
-                                    stringResource(R.string.webdav_sync_server),
-                                    stringResource(R.string.webdav_sync_server_desc),
-                                    s.webdavSyncServer,
-                                ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncServer = v) } }
-                            }
-                            CheckRow(
-                                Icons.Outlined.Tune,
-                                stringResource(R.string.webdav_sync_settings),
-                                stringResource(R.string.webdav_sync_settings_desc),
-                                s.webdavSyncSettings,
-                            ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncSettings = v) } }
-                        }
-
-                        SectionTitle(stringResource(R.string.webdav_section_actions))
-                        val lastText = if (s.webdavLastSyncAt > 0L) {
-                            stringResource(R.string.webdav_last_sync, Messages.ago(ctx, s.webdavLastSyncAt))
-                        } else {
-                            stringResource(R.string.webdav_never_synced)
-                        }
-                        SettingsGroupCard {
-                            Item(Icons.Outlined.CheckCircle, stringResource(R.string.webdav_test), lastText, enabled = !webdavBusy) {
-                                if (s.webdavUrl.isBlank()) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                                    return@Item
-                                }
-                                webdavBusy = true
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        WebDavSync.ensureProfileId(app)
-                                        WebDavSync.testConnection(app.settings.value)
-                                    }
-                                    webdavBusy = false
-                                    res.onSuccess { r ->
-                                        webdavProfiles = r.profiles
-                                        webdavBackups = r.backups
-                                        if (webdavSelectedBackup != null && r.backups.none { it.fileName == webdavSelectedBackup }) {
-                                            webdavSelectedBackup = null
-                                        }
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_test_ok, r.profiles.size, r.backups.size + 1))
-                                    }.onFailure { e ->
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                                    }
-                                }
-                            }
-                            Item(Icons.Outlined.CloudUpload, stringResource(R.string.webdav_backup), enabled = !webdavBusy) {
-                                if (s.webdavUrl.isBlank()) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                                    return@Item
-                                }
-                                webdavBusy = true
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
-                                    webdavBusy = false
-                                    res.onSuccess { r ->
-                                        webdavProfiles = r.profiles
-                                        webdavBackups = r.backups
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_backup_ok, r.backups.size + 1))
-                                    }.onFailure { e ->
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                                    }
-                                }
-                            }
-                            Item(Icons.Outlined.CloudDownload, stringResource(R.string.webdav_restore), enabled = !webdavBusy) {
-                                if (s.webdavUrl.isBlank()) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                                    return@Item
-                                }
-                                val syncSrv = !BuildConfig.LOCK_SERVERS && s.webdavSyncServer
-                                if (!s.webdavSyncDevices && !syncSrv && !s.webdavSyncSettings) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
-                                    return@Item
-                                }
-                                webdavBusy = true
-                                scope.launch {
-                                    val sel = WebDavSync.Selection(
-                                        sourceProfile = s.webdavSourceProfile,
-                                        syncDevices = s.webdavSyncDevices,
-                                        syncServer = syncSrv,
-                                        syncSettings = s.webdavSyncSettings,
-                                        backupFile = webdavSelectedBackup,
-                                    )
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
-                                    webdavBusy = false
-                                    res.onSuccess { r ->
-                                        webdavProfiles = r.profiles
-                                        webdavBackups = r.backups
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_restore_ok))
-                                    }.onFailure { e ->
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                                    }
-                                }
-                            }
-                            Item(Icons.Outlined.CloudSync, stringResource(R.string.webdav_sync_now), enabled = !webdavBusy) {
-                                if (s.webdavUrl.isBlank()) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
-                                    return@Item
-                                }
-                                val syncSrv = !BuildConfig.LOCK_SERVERS && s.webdavSyncServer
-                                if (!s.webdavSyncDevices && !syncSrv && !s.webdavSyncSettings) {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
-                                    return@Item
-                                }
-                                webdavBusy = true
-                                scope.launch {
-                                    val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, syncSrv, s.webdavSyncSettings)
-                                    val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
-                                    webdavBusy = false
-                                    res.onSuccess { r ->
-                                        webdavProfiles = r.profiles
-                                        webdavBackups = r.backups
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_sync_ok))
-                                    }.onFailure { e ->
-                                        snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
-                                    }
-                                }
-                            }
+                                stringResource(R.string.qr_scandrop_import),
+                            ) { dialog = "scandropQrImport" }
                         }
                     }
+
+                    if (!BuildConfig.LOCK_SERVERS && !accountMode) {
+                        SectionTitle(stringResource(R.string.share_cfg_title))
+                        SettingsGroupCard {
+                            Item(
+                                Icons.Outlined.Share,
+                                stringResource(R.string.share_cfg_title),
+                                stringResource(R.string.share_cfg_desc),
+                            ) { dialog = "shareConfig" }
+                        }
+                    }
+
+                    if (!accountMode) {
+                        SectionTitle(stringResource(R.string.cat_cloud_sync))
+                        val onText = stringResource(R.string.on)
+                        val offText = stringResource(R.string.off)
+                        val davSummary = if (s.webdavUrl.isBlank()) {
+                            stringResource(R.string.webdav_not_configured)
+                        } else {
+                            val last = if (s.webdavLastSyncAt > 0L) Messages.ago(ctx, s.webdavLastSyncAt) else stringResource(R.string.webdav_never_synced)
+                            stringResource(R.string.webdav_configured_summary, if (s.webdavAutoSync) onText else offText, last)
+                        }
+                        SettingsGroupCard {
+                            Item(
+                                if (webdavExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                stringResource(R.string.cat_cloud_sync),
+                                davSummary,
+                            ) { webdavExpanded = !webdavExpanded }
+                        }
+                        if (webdavExpanded) {
+                            SectionTitle(stringResource(R.string.webdav_section_server))
+                            SettingsGroupCard {
+                                Item(
+                                    Icons.Outlined.Link,
+                                    stringResource(R.string.webdav_url),
+                                    s.webdavUrl.ifBlank { stringResource(R.string.webdav_url_empty) },
+                                ) { dialog = "webdavUrl" }
+                                Item(
+                                    Icons.Outlined.Person,
+                                    stringResource(R.string.webdav_user),
+                                    s.webdavUser.ifBlank { stringResource(R.string.webdav_url_empty) },
+                                ) { dialog = "webdavUser" }
+                                Item(
+                                    Icons.Outlined.Lock,
+                                    stringResource(R.string.webdav_password),
+                                    if (s.webdavPassword.isNotEmpty()) stringResource(R.string.webdav_password_saved) else stringResource(R.string.webdav_url_empty),
+                                ) { dialog = "webdavPassword" }
+                                Item(
+                                    Icons.Outlined.Description,
+                                    stringResource(R.string.webdav_remote_file),
+                                    s.webdavRemoteFile.ifBlank { WebDavSync.DEFAULT_REMOTE_FILE },
+                                ) { dialog = "webdavRemoteFile" }
+                                Item(
+                                    Icons.Outlined.QrCode2,
+                                    stringResource(R.string.qr_webdav_share),
+                                    enabled = s.webdavUrl.isNotBlank(),
+                                ) { dialog = "webdavQrShare" }
+                                Item(
+                                    Icons.Outlined.QrCodeScanner,
+                                    stringResource(R.string.qr_webdav_import),
+                                ) { dialog = "webdavQrImport" }
+                                Toggle(
+                                    Icons.Outlined.Sync,
+                                    stringResource(R.string.webdav_auto_sync),
+                                    stringResource(R.string.webdav_auto_sync_desc),
+                                    s.webdavAutoSync,
+                                ) { v ->
+                                    app.updateSettings(skipAutoSync = true) { it.copy(webdavAutoSync = v) }
+                                    if (v && s.webdavUrl.isNotBlank()) app.scheduleWebDavAutoSync(500L)
+                                }
+                                Item(
+                                    Icons.Outlined.Schedule,
+                                    stringResource(R.string.webdav_auto_sync_interval),
+                                    webdavIntervalLabel(s.webdavAutoSyncIntervalMin),
+                                    enabled = s.webdavAutoSync,
+                                ) { dialog = "webdavInterval" }
+                                Item(
+                                    Icons.Outlined.History,
+                                    stringResource(R.string.webdav_backup_retention),
+                                    stringResource(R.string.webdav_backup_retention_value, s.webdavBackupRetention),
+                                ) { dialog = "webdavRetention" }
+                            }
+
+                            SectionTitle(stringResource(R.string.webdav_section_scope))
+                            val sourceLabel = if (s.webdavSourceProfile == WebDavSync.SOURCE_ALL) {
+                                stringResource(R.string.webdav_source_all)
+                            } else {
+                                webdavProfiles.firstOrNull { it.profileId == s.webdavSourceProfile }?.let {
+                                    stringResource(R.string.webdav_source_profile_item, it.deviceName, it.platform, it.deviceCount)
+                                } ?: s.webdavSourceProfile
+                            }
+                            SettingsGroupCard {
+                                Item(Icons.Outlined.Devices, stringResource(R.string.webdav_source_profile), sourceLabel) {
+                                    dialog = "webdavSource"
+                                }
+                                if (webdavBackups.isNotEmpty()) {
+                                    val versionLabel = webdavSelectedBackup?.let { sel ->
+                                        webdavBackups.firstOrNull { it.fileName == sel }?.let { b ->
+                                            stringResource(
+                                                R.string.webdav_version_item,
+                                                Messages.ago(ctx, b.createdAt),
+                                                b.deviceName.ifBlank { b.platform.ifBlank { "—" } },
+                                                b.profileCount,
+                                            )
+                                        }
+                                    } ?: stringResource(R.string.webdav_version_latest)
+                                    Item(Icons.Outlined.Restore, stringResource(R.string.webdav_restore_version), versionLabel) {
+                                        dialog = "webdavBackupVersion"
+                                    }
+                                }
+                                CheckRow(
+                                    Icons.Outlined.Devices,
+                                    stringResource(R.string.webdav_sync_devices),
+                                    stringResource(R.string.webdav_sync_devices_desc),
+                                    s.webdavSyncDevices,
+                                ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncDevices = v) } }
+                                if (!BuildConfig.LOCK_SERVERS) {
+                                    CheckRow(
+                                        Icons.Outlined.Dns,
+                                        stringResource(R.string.webdav_sync_server),
+                                        stringResource(R.string.webdav_sync_server_desc),
+                                        s.webdavSyncServer,
+                                    ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncServer = v) } }
+                                }
+                                CheckRow(
+                                    Icons.Outlined.Tune,
+                                    stringResource(R.string.webdav_sync_settings),
+                                    stringResource(R.string.webdav_sync_settings_desc),
+                                    s.webdavSyncSettings,
+                                ) { v -> app.updateSettings(skipAutoSync = true) { it.copy(webdavSyncSettings = v) } }
+                            }
+
+                            SectionTitle(stringResource(R.string.webdav_section_actions))
+                            val lastText = if (s.webdavLastSyncAt > 0L) {
+                                stringResource(R.string.webdav_last_sync, Messages.ago(ctx, s.webdavLastSyncAt))
+                            } else {
+                                stringResource(R.string.webdav_never_synced)
+                            }
+                            SettingsGroupCard {
+                                Item(Icons.Outlined.CheckCircle, stringResource(R.string.webdav_test), lastText, enabled = !webdavBusy) {
+                                    if (s.webdavUrl.isBlank()) {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                        return@Item
+                                    }
+                                    webdavBusy = true
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            WebDavSync.ensureProfileId(app)
+                                            WebDavSync.testConnection(app.settings.value)
+                                        }
+                                        webdavBusy = false
+                                        res.onSuccess { r ->
+                                            webdavProfiles = r.profiles
+                                            webdavBackups = r.backups
+                                            if (webdavSelectedBackup != null && r.backups.none { it.fileName == webdavSelectedBackup }) {
+                                                webdavSelectedBackup = null
+                                            }
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_test_ok, r.profiles.size, r.backups.size + 1))
+                                        }.onFailure { e ->
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                        }
+                                    }
+                                }
+                                Item(Icons.Outlined.CloudUpload, stringResource(R.string.webdav_backup), enabled = !webdavBusy) {
+                                    if (s.webdavUrl.isBlank()) {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                        return@Item
+                                    }
+                                    webdavBusy = true
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) { WebDavSync.backup(app) }
+                                        webdavBusy = false
+                                        res.onSuccess { r ->
+                                            webdavProfiles = r.profiles
+                                            webdavBackups = r.backups
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_backup_ok, r.backups.size + 1))
+                                        }.onFailure { e ->
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                        }
+                                    }
+                                }
+                                Item(Icons.Outlined.CloudDownload, stringResource(R.string.webdav_restore), enabled = !webdavBusy) {
+                                    if (s.webdavUrl.isBlank()) {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                        return@Item
+                                    }
+                                    val syncSrv = !BuildConfig.LOCK_SERVERS && s.webdavSyncServer
+                                    if (!s.webdavSyncDevices && !syncSrv && !s.webdavSyncSettings) {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
+                                        return@Item
+                                    }
+                                    webdavBusy = true
+                                    scope.launch {
+                                        val sel = WebDavSync.Selection(
+                                            sourceProfile = s.webdavSourceProfile,
+                                            syncDevices = s.webdavSyncDevices,
+                                            syncServer = syncSrv,
+                                            syncSettings = s.webdavSyncSettings,
+                                            backupFile = webdavSelectedBackup,
+                                        )
+                                        val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = false) }
+                                        webdavBusy = false
+                                        res.onSuccess { r ->
+                                            webdavProfiles = r.profiles
+                                            webdavBackups = r.backups
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_restore_ok))
+                                        }.onFailure { e ->
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                        }
+                                    }
+                                }
+                                Item(Icons.Outlined.CloudSync, stringResource(R.string.webdav_sync_now), enabled = !webdavBusy) {
+                                    if (s.webdavUrl.isBlank()) {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_need_url)) }
+                                        return@Item
+                                    }
+                                    val syncSrv = !BuildConfig.LOCK_SERVERS && s.webdavSyncServer
+                                    if (!s.webdavSyncDevices && !syncSrv && !s.webdavSyncSettings) {
+                                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.webdav_select_one_scope)) }
+                                        return@Item
+                                    }
+                                    webdavBusy = true
+                                    scope.launch {
+                                        val sel = WebDavSync.Selection(s.webdavSourceProfile, s.webdavSyncDevices, syncSrv, s.webdavSyncSettings)
+                                        val res = withContext(Dispatchers.IO) { WebDavSync.pullOrSync(app, sel, uploadAfterMerge = true) }
+                                        webdavBusy = false
+                                        res.onSuccess { r ->
+                                            webdavProfiles = r.profiles
+                                            webdavBackups = r.backups
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_sync_ok))
+                                        }.onFailure { e ->
+                                            snackbar.showSnackbar(ctx.getString(R.string.webdav_failed, e.message ?: e.toString()))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 SettingsCategory.INPUT -> {
@@ -1344,7 +1373,6 @@ fun SettingsTab(
         val railScroll = rememberScrollState()
         val detailScroll = rememberScrollState(0)
         LaunchedEffect(activeCategory) { detailScroll.scrollTo(0) }
-        val isDark = LocalAirhandDark.current
         Row(modifier.fillMaxSize()) {
             Column(
                 Modifier
@@ -1369,61 +1397,7 @@ fun SettingsTab(
                     )
                     ServerPill(server)
                 }
-                Surface(
-                    onClick = { category = if (accountMode) SettingsCategory.TRANSFER_SYNC else SettingsCategory.CONNECTION },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 11.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Brand.gradient),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                if (accountMode && account.loggedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                if (accountMode && account.phone.isNotBlank()) AccountManager.maskPhone(account.phone) else app.settings.deviceName(),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                app.settings.deviceName(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (accountMode && account.loggedIn) {
-                            IconButton(
-                                onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(Icons.Outlined.QrCodeScanner, stringResource(R.string.qr_scan), modifier = Modifier.size(17.dp))
-                            }
-                        }
-                    }
-                }
+                profileEntry()
                 Spacer(Modifier.height(4.dp))
                 SettingsRailItem(
                     icon = Icons.Outlined.Dns,
@@ -1447,9 +1421,9 @@ fun SettingsTab(
                     accent = Color(0xFF00B88C),
                 ) { category = SettingsCategory.INPUT }
                 SettingsRailItem(
-                    icon = Icons.Outlined.CloudSync,
-                    title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
-                    summary = syncSummary,
+                    icon = transferIcon,
+                    title = transferTitle,
+                    summary = transferSummary,
                     selected = activeCategory == SettingsCategory.TRANSFER_SYNC,
                     accent = Color(0xFF7C5CFF),
                 ) { category = SettingsCategory.TRANSFER_SYNC }
@@ -1539,91 +1513,7 @@ fun SettingsTab(
                             maxWidth = ContentMaxWidth,
                             actions = { ServerPill(server) },
                         )
-                        val isDark = LocalAirhandDark.current
-                        Surface(
-                            onClick = { category = if (accountMode) SettingsCategory.TRANSFER_SYNC else SettingsCategory.CONNECTION },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shadowElevation = 0.dp,
-                            border = cardBorder(alpha = if (isDark) 0.55f else 0.72f),
-                        ) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Brand.gradient),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        if (accountMode && account.loggedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.Smartphone,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        if (accountMode && account.phone.isNotBlank()) AccountManager.maskPhone(account.phone) else app.settings.deviceName(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "${app.settings.deviceName()} · ${stringResource(R.string.clear_devices_desc, devices.size)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (accountMode && account.loggedIn) {
-                                    if (screenWidthDp < 440) {
-                                        Surface(
-                                            onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer,
-                                            modifier = Modifier.size(36.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.Outlined.QrCodeScanner,
-                                                    contentDescription = stringResource(R.string.qr_scan),
-                                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        FilledTonalButton(
-                                            onClick = { pcQrScanLauncher.launch(Intent(ctx, QrScannerActivity::class.java)) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(34.dp),
-                                        ) {
-                                            Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(15.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                stringResource(R.string.qr_scan),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        profileEntry()
                         Spacer(Modifier.height(4.dp))
                         Column(
                             Modifier
@@ -1656,9 +1546,9 @@ fun SettingsTab(
                                     modifier = Modifier.weight(1f),
                                 ) { category = SettingsCategory.INPUT }
                                 SettingsBentoTile(
-                                    icon = Icons.Outlined.CloudSync,
-                                    title = stringResource(if (accountMode) R.string.cat_transfer_account else R.string.cat_transfer_sync),
-                                    summary = syncSummary,
+                                    icon = transferIcon,
+                                    title = transferTitle,
+                                    summary = transferSummary,
                                     accent = Color(0xFF7C5CFF),
                                     modifier = Modifier.weight(1f),
                                 ) { category = SettingsCategory.TRANSFER_SYNC }
@@ -2470,6 +2360,63 @@ fun validServer(v: String): Boolean {
     if (port !in 1..65535) return false
     if (host.any { it.isWhitespace() }) return false
     return host.startsWith("[") == host.endsWith("]") && (host.startsWith("[") || !host.contains(':'))
+}
+
+@Composable
+private fun SettingsProfileCard(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    compact: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (compact) 0.dp else 16.dp, vertical = if (compact) 4.dp else 6.dp),
+        shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = cardBorder(alpha = if (LocalAirhandDark.current) 0.55f else 0.72f),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(if (compact) 10.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(if (compact) 34.dp else 44.dp)
+                    .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp))
+                    .background(Brand.gradient),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(if (compact) 18.dp else 22.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable

@@ -1017,7 +1017,11 @@ fn parse_pnputil_devices(text: &str) -> Vec<PnputilDeviceEntry> {
             pending_key = None;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("Instance ID:") {
+        // CREATE_NO_WINDOW can use a different UI language from the interactive shell.
+        if let Some(rest) = trimmed.strip_prefix("Instance ID:")
+            .or_else(|| trimmed.strip_prefix("实例 ID:"))
+            .or_else(|| trimmed.strip_prefix("实例 ID："))
+        {
             if let Some(prev) = cur.take() {
                 if !prev.instance_id.is_empty() {
                     out.push(prev);
@@ -1052,9 +1056,9 @@ fn parse_pnputil_devices(text: &str) -> Vec<PnputilDeviceEntry> {
             }
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("Status:") {
+        if let Some(rest) = trimmed.strip_prefix("Status:").or_else(|| trimmed.strip_prefix("状态:")) {
             entry.status = rest.trim().to_string();
-        } else if let Some(rest) = trimmed.strip_prefix("Problem Code:") {
+        } else if let Some(rest) = trimmed.strip_prefix("Problem Code:").or_else(|| trimmed.strip_prefix("问题代码:")) {
             let val = rest.trim();
             entry.problem_code = parse_pnputil_problem_u32(val);
             if let (Some(s), Some(e)) = (val.find('['), val.find(']')) {
@@ -1141,6 +1145,23 @@ fn query_pnputil_device(inst: &str) -> Option<PnputilDeviceEntry> {
     parse_pnputil_devices(&stdout).into_iter().next()
 }
 
+/// Limit the query to this hardware ID. A system-wide /properties dump can
+/// take tens of seconds and includes far more data than this recovery needs.
+#[cfg(windows)]
+fn connected_usb_devices(vid: u16, pid: u16) -> Vec<PnputilDeviceEntry> {
+    let id = format!(r"USB\VID_{vid:04X}&PID_{pid:04X}");
+    let Some((true, stdout, _)) = run_quiet(
+        "pnputil", &["/enum-devices", "/connected", "/deviceid", &id, "/properties"],
+    ) else {
+        return Vec::new();
+    };
+    let prefix = format!("{id}\\");
+    parse_pnputil_devices(&stdout).into_iter()
+        .filter(|d| d.instance_id.to_ascii_uppercase().starts_with(&prefix))
+        .filter(|d| is_under_virtual_usb_root(&d.instance_id, Some(&d.parent)))
+        .collect()
+}
+
 /// Perform a single clean USB/IP detach + re-attach on a wedged virtual device port.
 /// Intentionally does NOT invoke `disable_usbip_selective_suspend_async` recursively.
 #[cfg(windows)]
@@ -1189,21 +1210,14 @@ fn reattach_usbip_port_once(bin: &str, entry: &AttachedUsbIpPort) {
     }
     std::thread::sleep(std::time::Duration::from_millis(1500));
     if entry.vid != 0 {
-        if let Some((true, stdout, _)) = run_quiet("pnputil", &["/enum-devices", "/connected", "/properties"]) {
-            let vp_prefix = format!("USB\\VID_{:04X}&PID_{:04X}\\", entry.vid, entry.pid);
-            for dev in parse_pnputil_devices(&stdout) {
-                if dev.instance_id.to_ascii_uppercase().starts_with(&vp_prefix)
-                    && is_under_virtual_usb_root(&dev.instance_id, Some(&dev.parent))
-                {
-                    let _ = disable_power_management_for_virtual_tree(&dev.instance_id);
-                    info!(
-                        inst = %dev.instance_id,
-                        status = %dev.status,
-                        problem_code = ?dev.problem_code,
-                        "applied power policy after clean USB/IP re-attach"
-                    );
-                }
-            }
+        for dev in connected_usb_devices(entry.vid, entry.pid) {
+            let _ = disable_power_management_for_virtual_tree(&dev.instance_id);
+            info!(
+                inst = %dev.instance_id,
+                status = %dev.status,
+                problem_code = ?dev.problem_code,
+                "applied power policy after clean USB/IP re-attach"
+            );
         }
     }
 }
@@ -1352,17 +1366,7 @@ fn disable_usbip_selective_suspend_async(bin: String, host: String, tcp_port: u1
             if entry.vid == 0 {
                 continue;
             }
-            let vp_prefix = format!("USB\\VID_{:04X}&PID_{:04X}\\", entry.vid, entry.pid);
-            let Some((true, stdout, _)) = run_quiet("pnputil", &["/enum-devices", "/connected", "/properties"]) else {
-                continue;
-            };
-            for dev in parse_pnputil_devices(&stdout) {
-                if !dev.instance_id.to_ascii_uppercase().starts_with(&vp_prefix) {
-                    continue;
-                }
-                if !is_under_virtual_usb_root(&dev.instance_id, Some(&dev.parent)) {
-                    continue;
-                }
+            for dev in connected_usb_devices(entry.vid, entry.pid) {
                 found_any = true;
                 let dev_changed = disable_power_management_for_virtual_tree(&dev.instance_id);
                 let is_failed = is_failed_usb_problem(&dev);
@@ -1562,6 +1566,33 @@ Port 03: device in use at High Speed(480Mbps)
         assert_eq!(ports[2].port, "03");
         assert_eq!(ports[2].tcp_port, 3240);
         assert_eq!(ports[2].busid, "1-8");
+    }
+
+    #[test]
+    fn parses_background_pnputil_chinese_properties() {
+        let entries = parse_pnputil_devices(r"Microsoft PnP 工具
+
+实例 ID:                USB\VID_06CB&PID_00F0\TEST
+状态:                   有问题
+属性:
+    DEVPKEY_Device_ProblemCode [UINT32]:
+        0x0000002B (43)
+    DEVPKEY_Device_Parent [字符串]:
+        USB\ROOT_HUB30\TEST
+
+实例 ID:                USB\ROOT_HUB30\TEST
+状态:                   已启动
+属性:
+    DEVPKEY_Device_ProblemCode [UINT32]:
+        0x00000000 (0)
+    DEVPKEY_Device_Parent [字符串]:
+        ROOT\USB\0000");
+        assert_eq!(entries.len(), 2);
+        assert!(is_failed_usb_problem(&entries[0]));
+        assert_eq!(entries[0].parent, entries[1].instance_id);
+        assert_eq!(entries[1].parent, r"ROOT\USB\0000");
+        assert_eq!(entries[1].problem_code, Some(0));
+        assert!(!is_failed_usb_problem(&entries[1]));
     }
 
     #[test]
