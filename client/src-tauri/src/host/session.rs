@@ -532,6 +532,8 @@ impl Desktop {
         let unlocked_now = self.lock_sent == Some(true) && !locked;
         self.out.send(&HostMsg::LockState { locked })?;
         self.lock_sent = Some(locked);
+        #[cfg(windows)]
+        crate::tunnel::usbip::recover_failed_virtual_usb_devices_async();
         if unlocked_now {
             // 人工或自动解锁成功后立即重置防爆破失败计数、通知控制端撤下冷却提示，
             // 并立即强制补发一帧关键帧，避免高延迟/丢包下桌面从 Winlogon 切回 Default 后画面短暂定格在锁屏界面。

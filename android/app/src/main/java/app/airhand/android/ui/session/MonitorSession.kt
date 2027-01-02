@@ -122,10 +122,9 @@ fun MonitorSession(
     val extendSpec by session.extendSpec.collectAsState()
     val hostName by session.hostName.collectAsState()
     val tunnelRules by session.tunnelRules.collectAsState()
-    val supportsTunnel by session.supportsTunnel.collectAsState()
     val settings by app.settings.flow.collectAsState()
     val os = session.os
-    val tunnelSupported = os != OsKind.IOS && (os == OsKind.WINDOWS || os == OsKind.MAC || os == OsKind.LINUX || supportsTunnel)
+    val tunnelSupported = os != OsKind.IOS
 
     var osdVisible by remember { mutableStateOf(true) }
     var settingsOpen by remember { mutableStateOf(false) }

@@ -995,16 +995,127 @@ fn find_attached_port_by_busid(bin: &str, host: &str, tcp_port: u16, busid: &str
         .map(|p| p.port.clone())
 }
 
+/// Disable Windows USB Selective Suspend / DFx / idle D3 power-down on a virtual
+/// `usbip-win2` device instance AND its ancestor virtual root hub / host controller
+/// (`ROOT\USB\0000`). Returns `true` if any power setting was tightened from enabled to disabled.
+#[cfg(windows)]
+fn disable_power_management_for_virtual_tree(inst: &str) -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut changed = false;
+
+    let mut disable_dev_params = |id: &str| {
+        if let Ok(dp_key) = hklm.open_subkey_with_flags(
+            format!(r"SYSTEM\CurrentControlSet\Enum\{id}\Device Parameters"),
+            KEY_READ | KEY_WRITE,
+        ) {
+            let prev_idle: u32 = dp_key.get_value("DeviceIdleEnabled").unwrap_or(0);
+            if prev_idle == 1 {
+                changed = true;
+            }
+            for name in [
+                "DeviceIdleEnabled",
+                "DefaultIdleState",
+                "UserSetDeviceIdleEnabled",
+                "DeviceSelectiveSuspended",
+                "EnhancedPowerManagementEnabled",
+            ] {
+                let _ = dp_key.set_value(name, &0u32);
+            }
+            if let Ok(wdf_key) = dp_key.open_subkey_with_flags("WDF", KEY_READ | KEY_WRITE) {
+                for name in ["WdfDirectedPowerTransitionEnable", "IdleInWorkingState"] {
+                    let prev: u32 = wdf_key.get_value(name).unwrap_or(0);
+                    if prev == 1 {
+                        changed = true;
+                    }
+                    let _ = wdf_key.set_value(name, &0u32);
+                }
+            }
+        } else {
+            tracing::debug!(id, "skipping selective suspend tweak (registry not writable)");
+        }
+    };
+
+    disable_dev_params(inst);
+
+    // Disable IdleInWorkingState on the virtual root hub(s) under ROOT\USB\0000
+    let hub_ps = "$hubs = Get-PnpDevice -PresentOnly -InstanceId 'USB\\ROOT_HUB*' -ErrorAction SilentlyContinue; \
+        foreach ($h in $hubs) { \
+          $p = (Get-PnpDeviceProperty -InstanceId $h.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; \
+          if ($p -ieq 'ROOT\\USB\\0000') { Write-Output $h.InstanceId } \
+        }";
+    if let Some((true, out, _)) = run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", hub_ps]) {
+        for hub_inst in out.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(wdf_key) = hklm.open_subkey_with_flags(
+                format!(r"SYSTEM\CurrentControlSet\Enum\{hub_inst}\Device Parameters\WDF"),
+                KEY_READ | KEY_WRITE,
+            ) {
+                let prev: u32 = wdf_key.get_value("IdleInWorkingState").unwrap_or(0);
+                if prev == 1 {
+                    changed = true;
+                }
+                let _ = wdf_key.set_value("IdleInWorkingState", &0u32);
+            }
+        }
+    }
+
+    // Disable IdleInWorkingState and D3ColdSupported on ROOT\USB\0000 itself
+    if let Ok(wdf_key) = hklm.open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Enum\ROOT\USB\0000\Device Parameters\WDF",
+        KEY_READ | KEY_WRITE,
+    ) {
+        let prev: u32 = wdf_key.get_value("IdleInWorkingState").unwrap_or(0);
+        if prev == 1 {
+            changed = true;
+        }
+        let _ = wdf_key.set_value("IdleInWorkingState", &0u32);
+    }
+    if let Ok(d3_key) = hklm.open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Enum\ROOT\USB\0000\Device Parameters\e5b3b5ac-9725-4f78-963f-03dfb1d828c7",
+        KEY_READ | KEY_WRITE,
+    ) {
+        let prev: u32 = d3_key.get_value("D3ColdSupported").unwrap_or(0);
+        if prev == 1 {
+            changed = true;
+        }
+        let _ = d3_key.set_value("D3ColdSupported", &0u32);
+    }
+
+    changed
+}
+
+#[cfg(windows)]
+fn restart_virtual_usb_device(inst: &str, is_failed: bool, changed: bool, problem: &str) {
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let restart = run_quiet("pnputil", &["/restart-device", inst]);
+    let restarted_ok = restart.is_some_and(|(s, _, _)| s);
+    info!(inst, changed, is_failed, problem, ok = restarted_ok, "applied virtual USB/IP power/Code43 recovery restart");
+    if is_failed {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let check_ps = format!(
+            "$d = Get-PnpDevice -PresentOnly -InstanceId '{}' -ErrorAction SilentlyContinue; if ($d) {{ Write-Output \"$($d.Status)`t$($d.Problem)\" }}",
+            inst.replace('\'', "''")
+        );
+        let still_err = run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", &check_ps])
+            .is_some_and(|(ok, out, _)| ok && (out.contains("Error") || out.contains("CM_PROB_FAILED")));
+        if still_err {
+            let _ = run_quiet("pnputil", &["/disable-device", inst]);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let en = run_quiet("pnputil", &["/enable-device", inst]);
+            info!(inst, ok = en.is_some_and(|(s, _, _)| s), "performed disable/enable Code43 recovery on virtual USB/IP device");
+        }
+    }
+}
+
 /// Disable Windows USB Selective Suspend / DFx idle power-down on newly attached
 /// `usbip-win2` virtual devices ONLY (verified under `ROOT\USB\0000` parent chain).
-/// USB/IP v1.1.1 cannot relay server->client remote wakeup, so D2 suspend leaves
+/// USB/IP v1.1.1 cannot relay server->client remote wakeup, so D2/D3 suspend leaves
 /// fingerprint sensors unresponsive after long lock-screen idle.
 /// Also handles virtual devices that enumerated directly into Code 43 (`CM_PROB_FAILED_POST_START`).
 #[cfg(windows)]
 fn disable_usbip_selective_suspend_async(bin: String, host: String, tcp_port: u16, busid: String) {
-    use winreg::RegKey;
-    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
-
     std::thread::spawn(move || {
         let mut found_any = false;
         for delay_ms in [1500u64, 2500u64] {
@@ -1041,7 +1152,6 @@ fn disable_usbip_selective_suspend_async(bin: String, host: String, tcp_port: u1
             let Some((true, stdout, _)) = run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", &ps]) else {
                 continue;
             };
-            let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
             for raw_line in stdout.lines() {
                 let mut cols = raw_line.trim().split('\t');
                 let inst = cols.next().unwrap_or("").trim();
@@ -1051,57 +1161,12 @@ fn disable_usbip_selective_suspend_async(bin: String, host: String, tcp_port: u1
                     continue;
                 }
                 found_any = true;
-                let mut changed = false;
-                if let Ok(dp_key) = hklm.open_subkey_with_flags(
-                    format!(r"SYSTEM\CurrentControlSet\Enum\{inst}\Device Parameters"),
-                    KEY_READ | KEY_WRITE,
-                ) {
-                    let prev_idle: u32 = dp_key.get_value("DeviceIdleEnabled").unwrap_or(0);
-                    if prev_idle == 1 {
-                        changed = true;
-                    }
-                    for name in [
-                        "DeviceIdleEnabled",
-                        "DefaultIdleState",
-                        "UserSetDeviceIdleEnabled",
-                        "DeviceSelectiveSuspended",
-                        "EnhancedPowerManagementEnabled",
-                    ] {
-                        let _ = dp_key.set_value(name, &0u32);
-                    }
-                    if let Ok(wdf_key) = dp_key.open_subkey_with_flags("WDF", KEY_READ | KEY_WRITE) {
-                        let prev_wdf: u32 = wdf_key.get_value("WdfDirectedPowerTransitionEnable").unwrap_or(0);
-                        if prev_wdf == 1 {
-                            changed = true;
-                        }
-                        let _ = wdf_key.set_value("WdfDirectedPowerTransitionEnable", &0u32);
-                    }
-                } else {
-                    tracing::debug!(inst, "skipping selective suspend tweak (registry not writable)");
-                }
+                let changed = disable_power_management_for_virtual_tree(inst);
                 let is_failed = status.eq_ignore_ascii_case("Error")
                     || problem == "CM_PROB_FAILED_POST_START"
                     || problem == "CM_PROB_FAILED_START";
                 if changed || is_failed {
-                    std::thread::sleep(std::time::Duration::from_millis(600));
-                    let restart = run_quiet("pnputil", &["/restart-device", inst]);
-                    let restarted_ok = restart.is_some_and(|(s, _, _)| s);
-                    info!(inst, changed, is_failed, problem, ok = restarted_ok, "applied virtual USB/IP power/Code43 recovery restart");
-                    if is_failed {
-                        std::thread::sleep(std::time::Duration::from_millis(1200));
-                        let check_ps = format!(
-                            "$d = Get-PnpDevice -PresentOnly -InstanceId '{}' -ErrorAction SilentlyContinue; if ($d) {{ Write-Output \"$($d.Status)`t$($d.Problem)\" }}",
-                            inst.replace('\'', "''")
-                        );
-                        let still_err = run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", &check_ps])
-                            .is_some_and(|(ok, out, _)| ok && (out.contains("Error") || out.contains("CM_PROB_FAILED")));
-                        if still_err {
-                            let _ = run_quiet("pnputil", &["/disable-device", inst]);
-                            std::thread::sleep(std::time::Duration::from_millis(400));
-                            let en = run_quiet("pnputil", &["/enable-device", inst]);
-                            info!(inst, ok = en.is_some_and(|(s, _, _)| s), "performed disable/enable Code43 recovery on virtual USB/IP device");
-                        }
-                    }
+                    restart_virtual_usb_device(inst, is_failed, changed, problem);
                 } else {
                     info!(inst, status, "verified selective suspend already disabled and virtual USB/IP device healthy");
                 }
@@ -1111,6 +1176,74 @@ fn disable_usbip_selective_suspend_async(bin: String, host: String, tcp_port: u1
             }
         }
     });
+}
+
+/// Automatically recover any virtual USB/IP device under `ROOT\USB\0000` that entered
+/// Code 43 / Code 10 (`CM_PROB_FAILED_POST_START` / `CM_PROB_FAILED_START`) after a Windows
+/// lock-screen / unlock power transition. Debounced so rapid transitions never overlap.
+pub fn recover_failed_virtual_usb_devices_async() {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        static LAST_RUN_MS: AtomicU64 = AtomicU64::new(0);
+
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let prev = LAST_RUN_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < 4000 {
+            return;
+        }
+        if RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        LAST_RUN_MS.store(now_ms, Ordering::Relaxed);
+
+        std::thread::spawn(move || {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    RUNNING.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard;
+
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let ps = "$devs = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'USB\\VID_*' -and ($_.Status -eq 'Error' -or $_.Problem -eq 'CM_PROB_FAILED_POST_START' -or $_.Problem -eq 'CM_PROB_FAILED_START') }; \
+                foreach ($d in $devs) { \
+                  $cur = $d.InstanceId; \
+                  $isVirtual = $false; \
+                  for ($i = 0; $i -lt 5 -and $cur; $i++) { \
+                    if ($cur -ieq 'ROOT\\USB\\0000') { $isVirtual = $true; break }; \
+                    $p = (Get-PnpDeviceProperty -InstanceId $cur -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; \
+                    if (-not $p) { break }; \
+                    $cur = [string]$p; \
+                  }; \
+                  if ($isVirtual) { Write-Output \"$($d.InstanceId)`t$($d.Status)`t$($d.Problem)\" } \
+                }";
+            let Some((true, stdout, _)) = run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-Command", ps]) else {
+                return;
+            };
+            for raw_line in stdout.lines() {
+                let mut cols = raw_line.trim().split('\t');
+                let inst = cols.next().unwrap_or("").trim();
+                let problem = cols.nth(1).unwrap_or("").trim();
+                if inst.is_empty() {
+                    continue;
+                }
+                let changed = disable_power_management_for_virtual_tree(inst);
+                info!(inst, changed, problem, "lock/unlock transition detected failed virtual USB/IP device; recovering");
+                restart_virtual_usb_device(inst, true, changed, problem);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

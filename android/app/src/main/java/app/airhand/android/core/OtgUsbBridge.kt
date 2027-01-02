@@ -529,6 +529,7 @@ object OtgUsbBridge {
 
         private val running = AtomicBoolean(false)
         private val activeClient = AtomicReference<Socket?>(null)
+        private val activeConn = AtomicReference<UsbDeviceConnection?>(null)
         private var serverSocket: ServerSocket? = null
 
         fun start() {
@@ -574,6 +575,7 @@ object OtgUsbBridge {
                 runCatching { socket.close() }
                 return
             }
+            activeConn.set(conn)
             val claimed = mutableListOf<UsbInterface>()
             val alive = AtomicBoolean(true)
             var usbReader: Thread? = null
@@ -703,6 +705,7 @@ object OtgUsbBridge {
                 runCatching { socket.close() }
                 usbReader?.join(350)
                 claimed.forEach { runCatching { conn.releaseInterface(it) } }
+                activeConn.compareAndSet(conn, null)
                 runCatching { conn.close() }
             }
         }
@@ -780,6 +783,22 @@ object OtgUsbBridge {
                     factor = 0x10000L - factor
                     val a = ((factor and 0xFF00L) or divisor.toLong()).toInt() or 0x80
                     val b = (factor and 0xFFL).toInt()
+                    val lcrData = when (dataBits) {
+                        5 -> 0x00
+                        6 -> 0x01
+                        7 -> 0x02
+                        else -> 0x03
+                    }
+                    val lcrStop = if (stopBits == 2) 0x04 else 0x00
+                    val lcrParity = when (parity) {
+                        2 -> 0x08 // ODD
+                        3 -> 0x18 // EVEN
+                        4 -> 0x28 // MARK
+                        5 -> 0x38 // SPACE
+                        else -> 0x00 // NONE
+                    }
+                    val lcr = 0xC0 or lcrData or lcrStop or lcrParity
+                    conn.controlTransfer(0x40, 0x9A, 0x2518, lcr, null, 0, 500)
                     conn.controlTransfer(0x40, 0x9A, 0x1312, a, null, 0, 500)
                     conn.controlTransfer(0x40, 0x9A, 0x0F2C, b, null, 0, 500)
                 }
